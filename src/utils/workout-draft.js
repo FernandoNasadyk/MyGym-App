@@ -1,8 +1,10 @@
 /**
  * Lógica pura del entrenamiento del día (borradores de series en pantalla).
  *
- * Un borrador es un objeto { [exerciseId]: [{ weight: '40', reps: '8' }] } con
- * los valores tal cual los escribe la persona (strings). No depende de React
+ * Un borrador es un objeto
+ * { [exerciseId]: [{ weight: '40', reps: '8', rir: 2, done: true }] } con peso y
+ * repeticiones tal cual los escribe la persona (strings), el RIR de la serie
+ * (null = sin RIR) y si la serie ya se confirmó (done). No depende de React
  * Native ni de SQLite, así que se puede testear con node.
  */
 
@@ -90,9 +92,12 @@ export function buildInitialDrafts(exercises = [], lastLogs, savedLogs) {
   for (const exercise of exercises) {
     const saved = savedLogs?.get(exercise.id);
     if (saved && saved.length > 0) {
+      // Las series de una sesión ya guardada están confirmadas.
       drafts[exercise.id] = saved.map((set) => ({
         weight: String(set.weight),
         reps: String(set.reps),
+        rir: set.rir != null ? Number(set.rir) : null,
+        done: true,
       }));
       continue;
     }
@@ -114,6 +119,8 @@ export function buildInitialDrafts(exercises = [], lastLogs, savedLogs) {
       return {
         weight: previous ? String(previous.weight) : fallbackWeight,
         reps: '',
+        rir: null,
+        done: false,
       };
     });
   }
@@ -121,31 +128,16 @@ export function buildInitialDrafts(exercises = [], lastLogs, savedLogs) {
   return drafts;
 }
 
-/** Agrega una serie copiando el peso de la anterior. */
-export function addSet(sets = []) {
-  if (sets.length >= MAX_SETS) return sets;
-  const lastWeight = sets.length > 0 ? sets[sets.length - 1].weight : '';
-  return [...sets, { weight: lastWeight, reps: '' }];
-}
-
-/** Quita la última serie (siempre queda al menos una). */
-export function removeLastSet(sets = []) {
-  if (sets.length <= 1) return sets;
-  return sets.slice(0, -1);
-}
-
 /**
- * RIR inicial de cada ejercicio: el que se guardó hoy (si ya hay una sesión
- * guardada) o null = sin RIR. Devuelve { [exerciseId]: 1 | 2 | 3 | null }.
+ * Acomoda las series ya cargadas a la cantidad actual del ejercicio (que se
+ * edita en la rutina o el catálogo): sobran -> se descartan las últimas; faltan
+ * -> se suman series nuevas tomadas de `fresh`.
  */
-export function buildInitialRir(exercises = [], savedLogs) {
-  const rirByExercise = {};
-  for (const exercise of exercises) {
-    const saved = savedLogs?.get(exercise.id) || [];
-    const withRir = saved.find((set) => set.rir != null);
-    rirByExercise[exercise.id] = withRir ? Number(withRir.rir) : null;
-  }
-  return rirByExercise;
+export function fitSetsToCount(current = [], fresh = []) {
+  const count = fresh.length > 0 ? fresh.length : current.length;
+  if (current.length === count) return current;
+  if (current.length > count) return current.slice(0, count);
+  return [...current, ...fresh.slice(current.length, count)];
 }
 
 /**
@@ -157,30 +149,41 @@ export function buildInitialCollapsed(exercises = []) {
 }
 
 /** Convierte los borradores en las entradas que espera saveWorkout. */
-export function buildWorkoutEntries(exercises = [], drafts = {}, rirByExercise = {}) {
+export function buildWorkoutEntries(exercises = [], drafts = {}) {
   return exercises.map((exercise) => ({
     exerciseId: exercise.id,
-    rir: rirByExercise[exercise.id] ?? null,
     sets: (drafts[exercise.id] || []).map((set) => ({
       weight: set.weight,
       reps: set.reps,
+      rir: set.rir ?? null,
     })),
   }));
 }
 
 /**
- * Texto corto con lo que se hizo la última vez: "40 kg × 8 · 8 · 7" y, si se
- * registró, el RIR: "40 kg × 8 · 8 · 7 · RIR 2".
+ * Texto corto con lo que se hizo la última vez: "40 kg × 8 · 8 · 7". Si se
+ * registró RIR y es el mismo en todas las series: "... · RIR 2"; si cambia de
+ * una serie a otra, se indica en cada una: "40 kg × 8 (RIR 2) · 7 (RIR 1)".
  */
 export function describeLastSets(sets = [], formatWeight = String) {
   if (!sets || sets.length === 0) return '';
+
+  const rirs = sets.map((set) => (set.rir != null ? Number(set.rir) : null));
+  const hasRir = rirs.some((rir) => rir !== null);
+  const sameRir = hasRir && rirs.every((rir) => rir === rirs[0]);
+  const perSet = hasRir && !sameRir;
+
+  const repsText = (set, index) =>
+    perSet && rirs[index] !== null
+      ? `${set.reps} (RIR ${rirs[index]})`
+      : String(set.reps);
+
   const allSameWeight = sets.every((set) => set.weight === sets[0].weight);
   const base = allSameWeight
-    ? `${formatWeight(sets[0].weight)} kg × ${sets
-        .map((set) => set.reps)
-        .join(' · ')}`
-    : sets.map((set) => `${formatWeight(set.weight)}×${set.reps}`).join(' · ');
+    ? `${formatWeight(sets[0].weight)} kg × ${sets.map(repsText).join(' · ')}`
+    : sets
+        .map((set, index) => `${formatWeight(set.weight)}×${repsText(set, index)}`)
+        .join(' · ');
 
-  const rir = sets.find((set) => set.rir != null)?.rir;
-  return rir != null ? `${base} · RIR ${rir}` : base;
+  return sameRir ? `${base} · RIR ${rirs[0]}` : base;
 }

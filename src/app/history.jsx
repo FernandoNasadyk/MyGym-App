@@ -368,11 +368,6 @@ export default function HistoryScreen() {
                               >
                                 {exercise.name}
                               </Text>
-                              {exercise.rir != null ? (
-                                <Text style={styles.exerciseMeta}>
-                                  RIR {exercise.rir}
-                                </Text>
-                              ) : null}
                             </View>
 
                             <View style={styles.setsRow}>
@@ -390,6 +385,11 @@ export default function HistoryScreen() {
                                   <Text style={styles.setReps}>
                                     × {set.reps}
                                   </Text>
+                                  {set.rir != null ? (
+                                    <Text style={styles.setRir}>
+                                      RIR {set.rir}
+                                    </Text>
+                                  ) : null}
                                 </View>
                               ))}
                             </View>
@@ -654,11 +654,6 @@ const createStyles = (colors) =>
     fontSize: 14,
     fontWeight: '700',
   },
-  exerciseMeta: {
-    color: colors.textFaint,
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
   setsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -691,6 +686,11 @@ const createStyles = (colors) =>
     color: colors.primaryText,
     fontSize: 11.5,
     fontWeight: '800',
+  },
+  setRir: {
+    color: colors.textMuted,
+    fontSize: 10,
+    fontWeight: '700',
   },
   filterRow: {
     gap: spacing.sm,

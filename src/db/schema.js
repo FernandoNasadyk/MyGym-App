@@ -9,7 +9,6 @@ export const SCHEMA_SQL = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     day_code TEXT NOT NULL UNIQUE,
-    is_extra INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 0,
     warmup TEXT NOT NULL DEFAULT ''
   );
@@ -58,7 +57,11 @@ export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS app_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     theme TEXT NOT NULL DEFAULT 'dark',
-    progression_weeks INTEGER NOT NULL DEFAULT 2 CHECK (progression_weeks IN (1, 2))
+    progression_weeks INTEGER NOT NULL DEFAULT 2 CHECK (progression_weeks IN (1, 2)),
+    -- Cronómetro de descanso al confirmar una serie (la vibración siempre está activa)
+    rest_timer_enabled INTEGER NOT NULL DEFAULT 1 CHECK (rest_timer_enabled IN (0, 1)),
+    rest_seconds INTEGER NOT NULL DEFAULT 90 CHECK (rest_seconds BETWEEN 15 AND 600),
+    rest_sound_enabled INTEGER NOT NULL DEFAULT 0 CHECK (rest_sound_enabled IN (0, 1))
   );
 
   -- Borrador de la sesión en curso: lo que se va cargando antes de finalizar.

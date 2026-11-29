@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -11,36 +11,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { getDatabase } from '../db/database';
 import { getRoutineExerciseNames } from '../db/day-exercises';
-import {
-  createRoutine,
-  deleteRoutine,
-  getTodayCode,
-  getRoutines,
-  moveRoutine,
-  updateRoutine,
-} from '../db/routines';
+import { getTodayCode, getRoutines } from '../db/routines';
 import { getDayLabel } from '../constants/weekdays';
 import { radius, spacing } from '../constants/app-theme';
 import ScreenHeader from '../components/screen-header';
-import RoutineFormModal from '../components/routine-form-modal';
-import ConfirmDialog from '../components/confirm-dialog';
 import { formatDateShort } from '../utils/format';
 import { useStyles } from '../components/theme-provider';
 
-function RoutineCard({
-  routine,
-  index,
-  isFirst,
-  isLast,
-  isToday,
-  names,
-  onOpen,
-  onMove,
-  onEdit,
-  onDelete,
-}) {
+function RoutineCard({ routine, index, isToday, names, onOpen }) {
   const { styles } = useStyles(createStyles);
-  const exerciseCount = routine.exercise_count;
+  const exerciseCount = Number(routine.exercise_count) || 0;
   const preview = names.slice(0, 3).join(' · ');
   const remaining = names.length - 3;
 
@@ -51,7 +31,7 @@ function RoutineCard({
         onPress={onOpen}
         activeOpacity={0.85}
         accessibilityRole="button"
-        accessibilityLabel={`Editar ejercicios de ${routine.name}`}
+        accessibilityLabel={`Editar ejercicios de ${getDayLabel(routine.day_code)}`}
       >
         <View style={styles.cardTop}>
           <View style={[styles.indexBadge, isToday && styles.indexBadgeToday]}>
@@ -63,23 +43,21 @@ function RoutineCard({
           <View style={styles.cardInfo}>
             <View style={styles.titleRow}>
               <Text style={styles.cardTitle} numberOfLines={1}>
-                {routine.name}
+                {getDayLabel(routine.day_code)}
               </Text>
               {isToday ? (
                 <View style={styles.todayBadge}>
                   <Text style={styles.todayBadgeText}>HOY</Text>
                 </View>
               ) : null}
-              {routine.is_extra === 1 ? (
-                <View style={styles.extraBadge}>
-                  <Text style={styles.extraBadgeText}>EXTRA</Text>
-                </View>
-              ) : null}
             </View>
 
             <Text style={styles.cardMeta}>
-              {getDayLabel(routine.day_code)} · {exerciseCount}{' '}
-              {exerciseCount === 1 ? 'ejercicio' : 'ejercicios'}
+              {exerciseCount > 0
+                ? `${exerciseCount} ${
+                    exerciseCount === 1 ? 'ejercicio' : 'ejercicios'
+                  }`
+                : 'Descanso'}
               {routine.last_session_date
                 ? ` · última ${formatDateShort(routine.last_session_date)}`
                 : ''}
@@ -95,57 +73,9 @@ function RoutineCard({
         >
           {names.length > 0
             ? `${preview}${remaining > 0 ? ` +${remaining}` : ''}`
-            : 'Sin ejercicios todavía. Tocá para agregarlos.'}
+            : 'Sin ejercicios: queda como día de descanso. Tocá para cargarlos.'}
         </Text>
       </TouchableOpacity>
-
-      <View style={styles.actionsRow}>
-        <View style={styles.iconGroup}>
-          <TouchableOpacity
-            style={[styles.iconButton, isFirst && styles.iconButtonDisabled]}
-            onPress={() => onMove(routine, 'up')}
-            disabled={isFirst}
-            accessibilityRole="button"
-            accessibilityLabel={`Subir ${routine.name}`}
-          >
-            <Text style={[styles.iconText, isFirst && styles.iconTextDisabled]}>
-              ↑
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.iconButton, isLast && styles.iconButtonDisabled]}
-            onPress={() => onMove(routine, 'down')}
-            disabled={isLast}
-            accessibilityRole="button"
-            accessibilityLabel={`Bajar ${routine.name}`}
-          >
-            <Text style={[styles.iconText, isLast && styles.iconTextDisabled]}>
-              ↓
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.iconButton}
-            onPress={() => onEdit(routine)}
-            accessibilityRole="button"
-            accessibilityLabel={`Editar datos de ${routine.name}`}
-          >
-            <Text style={styles.iconText}>✎</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.iconButton, styles.iconDanger]}
-            onPress={() => onDelete(routine)}
-            accessibilityRole="button"
-            accessibilityLabel={`Eliminar ${routine.name}`}
-          >
-            <Text style={[styles.iconText, styles.iconDangerText]}>✕</Text>
-          </TouchableOpacity>
-        </View>
-
-        <Text style={styles.actionsHint}>Mover · editar · eliminar</Text>
-      </View>
     </View>
   );
 }
@@ -159,11 +89,6 @@ export default function RoutinesScreen() {
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState(null);
 
-  const [formVisible, setFormVisible] = useState(false);
-  const [editingRoutine, setEditingRoutine] = useState(null);
-  const [pendingDelete, setPendingDelete] = useState(null);
-
-  const busyRef = useRef(false);
   const todayCode = getTodayCode();
 
   const loadRoutines = useCallback(async () => {
@@ -207,86 +132,6 @@ export default function RoutinesScreen() {
     });
   };
 
-  const handleCreate = async (data) => {
-    const db = await getDatabase();
-    const created = await createRoutine(db, data);
-
-    setFormVisible(false);
-    setEditingRoutine(null);
-    await loadRoutines();
-
-    router.push({
-      pathname: '/routine',
-      params: {
-        routineId: String(created.id),
-        routineName: data.name.trim(),
-      },
-    });
-  };
-
-  const handleUpdate = async (data) => {
-    const db = await getDatabase();
-    await updateRoutine(db, editingRoutine.id, data);
-
-    setFormVisible(false);
-    setEditingRoutine(null);
-    await loadRoutines();
-    setStatusMsg(`"${data.name.trim()}" actualizado.`);
-  };
-
-  const handleMove = async (routine, direction) => {
-    if (busyRef.current) return;
-
-    const index = routines.findIndex((item) => item.id === routine.id);
-    const target = direction === 'up' ? index - 1 : index + 1;
-    if (index < 0 || target < 0 || target >= routines.length) return;
-
-    const reordered = routines.slice();
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    setRoutines(reordered);
-    setStatusMsg(null);
-
-    try {
-      busyRef.current = true;
-      const db = await getDatabase();
-      const moved = await moveRoutine(db, routine.id, direction);
-      if (!moved) await loadRoutines();
-    } catch (err) {
-      console.error('Error moviendo día:', err);
-      setStatusMsg('No se pudo cambiar el orden.');
-      await loadRoutines();
-    } finally {
-      busyRef.current = false;
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    const routine = pendingDelete;
-    setPendingDelete(null);
-    if (!routine) return;
-
-    try {
-      const db = await getDatabase();
-      await deleteRoutine(db, routine.id);
-      await loadRoutines();
-      setStatusMsg(`"${routine.name}" se eliminó.`);
-    } catch (err) {
-      setStatusMsg(err?.message || 'No se pudo eliminar el día.');
-    }
-  };
-
-  const openCreate = () => {
-    setEditingRoutine(null);
-    setStatusMsg(null);
-    setFormVisible(true);
-  };
-
-  const openEdit = (routine) => {
-    setEditingRoutine(routine);
-    setStatusMsg(null);
-    setFormVisible(true);
-  };
-
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -298,6 +143,10 @@ export default function RoutinesScreen() {
     );
   }
 
+  const activeCount = routines.filter(
+    (routine) => Number(routine.exercise_count) > 0
+  ).length;
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
@@ -307,20 +156,9 @@ export default function RoutinesScreen() {
         <ScreenHeader
           eyebrow="ORGANIZÁ TU SEMANA"
           title="Rutinas"
-          subtitle="Creá tus días y armá qué ejercicios van en cada uno. La pantalla de inicio solo se usa para entrenar."
+          subtitle="Elegí un día de la semana y cargale sus ejercicios. Los días sin ejercicios quedan como descanso."
           backLabel="Inicio"
           onBack={handleGoBack}
-          right={
-            <TouchableOpacity
-              style={styles.addButton}
-              onPress={openCreate}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel="Crear un día nuevo"
-            >
-              <Text style={styles.addButtonText}>+ Nueva</Text>
-            </TouchableOpacity>
-          }
         />
 
         {statusMsg ? (
@@ -330,75 +168,33 @@ export default function RoutinesScreen() {
         ) : null}
 
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Tus días</Text>
+          <Text style={styles.sectionTitle}>Tu semana</Text>
           <View style={styles.countPill}>
-            <Text style={styles.countPillText}>{routines.length}</Text>
+            <Text style={styles.countPillText}>
+              {activeCount} {activeCount === 1 ? 'activo' : 'activos'}
+            </Text>
           </View>
         </View>
 
-        {routines.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>Todavía no tenés días</Text>
-            <Text style={styles.emptyText}>
-              Creá el primero y asignale sus ejercicios desde el catálogo.
-            </Text>
-            <TouchableOpacity
-              style={styles.primaryButton}
-              onPress={openCreate}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.primaryButtonText}>Crear día</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.list}>
-            {routines.map((routine, index) => (
-              <RoutineCard
-                key={routine.id}
-                routine={routine}
-                index={index}
-                isFirst={index === 0}
-                isLast={index === routines.length - 1}
-                isToday={routine.day_code === todayCode}
-                names={namesMap.get(routine.id) || []}
-                onOpen={() => openEditor(routine)}
-                onMove={handleMove}
-                onEdit={openEdit}
-                onDelete={setPendingDelete}
-              />
-            ))}
-          </View>
-        )}
+        <View style={styles.list}>
+          {routines.map((routine, index) => (
+            <RoutineCard
+              key={routine.id}
+              routine={routine}
+              index={index}
+              isToday={routine.day_code === todayCode}
+              names={namesMap.get(routine.id) || []}
+              onOpen={() => openEditor(routine)}
+            />
+          ))}
+        </View>
 
         <Text style={styles.footnote}>
-          Los días con sesiones registradas no se pueden eliminar para no perder
-          el historial. Podés renombrarlos o cambiarles el día.
+          Un día aparece en la pantalla de inicio solo si tiene ejercicios
+          cargados. Si quitás todos sus ejercicios, vuelve a ser un día de
+          descanso.
         </Text>
       </ScrollView>
-
-      <RoutineFormModal
-        visible={formVisible}
-        routine={editingRoutine}
-        onSubmit={editingRoutine ? handleUpdate : handleCreate}
-        onClose={() => {
-          setFormVisible(false);
-          setEditingRoutine(null);
-        }}
-      />
-
-      <ConfirmDialog
-        visible={Boolean(pendingDelete)}
-        title="Eliminar día"
-        message={
-          pendingDelete
-            ? `"${pendingDelete.name}" y sus ejercicios asignados se van a eliminar. Si tiene sesiones registradas, no se va a poder borrar.`
-            : ''
-        }
-        confirmLabel="Eliminar"
-        destructive
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setPendingDelete(null)}
-      />
     </SafeAreaView>
   );
 }
@@ -424,19 +220,6 @@ const createStyles = (colors) =>
   helperText: {
     color: colors.textSecondary,
     fontSize: 14,
-  },
-  addButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.pill,
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-  },
-  addButtonText: {
-    color: colors.primaryText,
-    fontSize: 12,
-    fontWeight: '800',
   },
   statusBox: {
     backgroundColor: colors.surface,
@@ -549,20 +332,6 @@ const createStyles = (colors) =>
     fontWeight: '800',
     letterSpacing: 0.8,
   },
-  extraBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceHigh,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  extraBadgeText: {
-    color: colors.textMuted,
-    fontSize: 8.5,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
   cardMeta: {
     color: colors.textMuted,
     fontSize: 11.5,
@@ -582,83 +351,6 @@ const createStyles = (colors) =>
     fontSize: 11.5,
     fontStyle: 'italic',
     paddingLeft: 50,
-  },
-  actionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    backgroundColor: colors.bgSoft,
-  },
-  iconGroup: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  iconButton: {
-    width: 30,
-    height: 30,
-    borderRadius: radius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  iconButtonDisabled: {
-    opacity: 0.35,
-  },
-  iconText: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  iconTextDisabled: {
-    color: colors.textFaint,
-  },
-  iconDanger: {
-    borderColor: colors.dangerBorder,
-  },
-  iconDangerText: {
-    color: colors.danger,
-  },
-  actionsHint: {
-    color: colors.textFaint,
-    fontSize: 9.5,
-  },
-  emptyCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.xl,
-    gap: spacing.sm,
-    ...colors.cardShadow,
-  },
-  emptyTitle: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  emptyText: {
-    color: colors.textMuted,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  primaryButton: {
-    marginTop: spacing.sm,
-    paddingVertical: 13,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    backgroundColor: colors.primaryStrong,
-  },
-  primaryButtonText: {
-    color: colors.onPrimary,
-    fontSize: 14,
-    fontWeight: '800',
   },
   footnote: {
     color: colors.textFaint,

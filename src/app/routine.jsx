@@ -1,5 +1,7 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Animated,
+  PanResponder,
   View,
   Text,
   TextInput,
@@ -15,20 +17,24 @@ import {
   appendExerciseToDay,
   getDayExercises,
   getExercisesOutsideDay,
-  moveExerciseInDay,
   removeExerciseFromDay,
+  reorderExercisesInDay,
   updateExercise,
 } from '../db/day-exercises';
-import { getRoutineById, updateRoutine } from '../db/routines';
+import { getRoutineById } from '../db/routines';
 import { getDayLabel } from '../constants/weekdays';
 import { radius, spacing } from '../constants/app-theme';
 import ScreenHeader from '../components/screen-header';
 import ExerciseEditorModal from '../components/exercise-editor-modal';
 import ConfirmDialog from '../components/confirm-dialog';
-import RoutineFormModal from '../components/routine-form-modal';
 import { parseWarmupSteps } from '../utils/warmup';
 import { formatInitialWeight } from '../utils/format';
 import { useStyles } from '../components/theme-provider';
+
+// Separación entre ejercicios (coincide con el gap de styles.exerciseList).
+const ROW_GAP = 8;
+// Zona (px) junto al borde de la pantalla donde el arrastre desplaza la lista.
+const EDGE_ZONE = 80;
 
 export default function RoutineEditorScreen() {
   const { styles, colors } = useStyles(createStyles);
@@ -57,10 +63,24 @@ export default function RoutineEditorScreen() {
 
   const [editingExercise, setEditingExercise] = useState(null);
   const [pendingRemoval, setPendingRemoval] = useState(null);
-  const [dayFormVisible, setDayFormVisible] = useState(false);
 
   const busyRef = useRef(false);
   const editingWarmupRef = useRef(false);
+
+  // Reordenar manteniendo presionado y arrastrando.
+  const [drag, setDrag] = useState(null); // { id, overIndex } mientras se arrastra
+  const dragY = useRef(new Animated.Value(0)).current;
+  const dragRef = useRef(null);
+  const dragActiveRef = useRef(false);
+  const panGrantedRef = useRef(false);
+  const autoScrollTimerRef = useRef(null);
+  const rowHeightsRef = useRef(new Map());
+  const scrollRef = useRef(null);
+  const scrollYRef = useRef(0);
+  const viewportRef = useRef(null);
+  const contentHeightRef = useRef(0);
+  const dayExercisesRef = useRef([]);
+  const dragApiRef = useRef(null);
 
   const handleGoBack = () => {
     if (router.canGoBack()) {
@@ -154,31 +174,177 @@ export default function RoutineEditorScreen() {
     }
   };
 
-  const handleMoveExercise = async (exercise, direction) => {
-    if (busyRef.current) return;
+  const stopAutoScroll = () => {
+    if (autoScrollTimerRef.current) {
+      clearInterval(autoScrollTimerRef.current);
+      autoScrollTimerRef.current = null;
+    }
+  };
 
-    const index = dayExercises.findIndex((item) => item.id === exercise.id);
-    const target = direction === 'up' ? index - 1 : index + 1;
-    if (index < 0 || target < 0 || target >= dayExercises.length) return;
+  useEffect(() => stopAutoScroll, []);
 
-    const previous = dayExercises;
-    const reordered = dayExercises.slice();
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    setDayExercises(reordered);
+  // Posición del ejercicio arrastrado: sigue al dedo (más lo que se desplazó
+  // la lista) y calcula en qué lugar caería al soltarlo.
+  const updateDrag = () => {
+    const d = dragRef.current;
+    if (!d) return;
+
+    const dy = d.gestureDy + (scrollYRef.current - d.startScrollY);
+    dragY.setValue(dy);
+
+    const center = d.tops[d.fromIndex] + d.heights[d.fromIndex] / 2 + dy;
+    let over = d.fromIndex;
+    if (center < 0) {
+      over = 0;
+    } else {
+      over = d.tops.length - 1;
+      for (let index = 0; index < d.tops.length; index += 1) {
+        if (center < d.tops[index] + d.heights[index] + ROW_GAP) {
+          over = index;
+          break;
+        }
+      }
+    }
+
+    if (over !== d.overIndex) {
+      d.overIndex = over;
+      setDrag((current) => (current ? { ...current, overIndex: over } : current));
+    }
+  };
+
+  const autoScrollTick = () => {
+    const d = dragRef.current;
+    const viewport = viewportRef.current;
+    if (!d || !viewport || d.moveY == null) return;
+
+    const top = viewport.top + EDGE_ZONE;
+    const bottom = viewport.top + viewport.height - EDGE_ZONE;
+    let step = 0;
+    if (d.moveY < top) step = -Math.min(18, 2 + (top - d.moveY) / 5);
+    else if (d.moveY > bottom) step = Math.min(18, 2 + (d.moveY - bottom) / 5);
+    if (step === 0) return;
+
+    const maxY = Math.max(0, contentHeightRef.current - viewport.height);
+    const next = Math.max(0, Math.min(maxY, scrollYRef.current + step));
+    if (next !== scrollYRef.current) {
+      scrollYRef.current = next;
+      scrollRef.current?.scrollTo({ y: next, animated: false });
+      updateDrag();
+    }
+  };
+
+  const startDrag = (exercise, index) => {
+    if (busyRef.current || dragActiveRef.current) return;
+    const items = dayExercisesRef.current;
+    if (items.length < 2) return;
+
+    const heights = items.map((item) => rowHeightsRef.current.get(item.id) || 0);
+    const tops = [];
+    let offset = 0;
+    heights.forEach((height) => {
+      tops.push(offset);
+      offset += height + ROW_GAP;
+    });
+
+    dragRef.current = {
+      id: exercise.id,
+      fromIndex: index,
+      overIndex: index,
+      tops,
+      heights,
+      startScrollY: scrollYRef.current,
+      gestureDy: 0,
+      moveY: null,
+    };
+    dragActiveRef.current = true;
+    panGrantedRef.current = false;
+    dragY.setValue(0);
     setStatusMsg(null);
+    setDrag({ id: exercise.id, overIndex: index });
 
+    scrollRef.current?.measureInWindow((x, y, width, height) => {
+      viewportRef.current = { top: y, height };
+    });
+    stopAutoScroll();
+    autoScrollTimerRef.current = setInterval(autoScrollTick, 16);
+  };
+
+  const persistOrder = async (reordered, previous) => {
     try {
       busyRef.current = true;
       const db = await getDatabase();
-      const moved = await moveExerciseInDay(db, routineId, exercise.id, direction);
-      if (!moved) await refreshLists(db);
+      await reorderExercisesInDay(
+        db,
+        routineId,
+        reordered.map((item) => item.id)
+      );
     } catch (err) {
-      console.error('Error moviendo ejercicio:', err);
+      console.error('Error guardando el orden:', err);
       setDayExercises(previous);
       setStatusMsg('No se pudo cambiar el orden.');
     } finally {
       busyRef.current = false;
     }
+  };
+
+  // Suelta el ejercicio: si cambió de lugar, se actualiza la lista y se guarda.
+  const endDrag = (commit) => {
+    const d = dragRef.current;
+    stopAutoScroll();
+    dragActiveRef.current = false;
+    panGrantedRef.current = false;
+    dragRef.current = null;
+    dragY.setValue(0);
+    setDrag(null);
+    if (!d) return;
+
+    if (commit && d.overIndex !== d.fromIndex) {
+      const previous = dayExercisesRef.current;
+      const reordered = previous.slice();
+      const [moved] = reordered.splice(d.fromIndex, 1);
+      reordered.splice(d.overIndex, 0, moved);
+      setDayExercises(reordered);
+      persistOrder(reordered, previous);
+    }
+  };
+
+  // Siempre apunta a las funciones del render actual (las usa el PanResponder).
+  dragApiRef.current = {
+    move: (gesture) => {
+      const d = dragRef.current;
+      if (!d) return;
+      d.gestureDy = gesture.dy;
+      d.moveY = gesture.moveY;
+      updateDrag();
+    },
+    end: endDrag,
+  };
+  dayExercisesRef.current = dayExercises;
+
+  // Tras mantener presionado, el contenedor toma el gesto en cuanto el dedo
+  // se mueve (así el toque del ejercicio no se dispara al soltar).
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponderCapture: () => dragActiveRef.current,
+      onPanResponderGrant: () => {
+        panGrantedRef.current = true;
+      },
+      onPanResponderMove: (_, gesture) => dragApiRef.current.move(gesture),
+      onPanResponderRelease: () => dragApiRef.current.end(true),
+      onPanResponderTerminate: () => dragApiRef.current.end(false),
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+    })
+  ).current;
+
+  // Si mantuvo presionado pero soltó sin mover, se cancela el modo arrastre.
+  const handlePressOut = () => {
+    setTimeout(() => {
+      if (dragActiveRef.current && !panGrantedRef.current) {
+        dragApiRef.current.end(false);
+      }
+    }, 0);
   };
 
   const handleConfirmRemoval = async () => {
@@ -211,14 +377,6 @@ export default function RoutineEditorScreen() {
     setStatusMsg(`"${data.name}" actualizado.`);
   };
 
-  const handleSaveRoutineData = async (data) => {
-    const db = await getDatabase();
-    await updateRoutine(db, routineId, data);
-    setDayFormVisible(false);
-    await loadDay();
-    setStatusMsg(`Día actualizado: ${data.name.trim()}.`);
-  };
-
   const warmupSteps = parseWarmupSteps(warmupText);
   const exerciseCount = dayExercises.length;
 
@@ -236,9 +394,18 @@ export default function RoutineEditorScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        scrollEnabled={!drag}
+        scrollEventThrottle={16}
+        onScroll={(event) => {
+          scrollYRef.current = event.nativeEvent.contentOffset.y;
+        }}
+        onContentSizeChange={(_, height) => {
+          contentHeightRef.current = height;
+        }}
       >
         <ScreenHeader
           eyebrow="EDITAR DÍA"
@@ -248,26 +415,6 @@ export default function RoutineEditorScreen() {
           } · ordená cómo los hacés`}
           backLabel="Rutinas"
           onBack={handleGoBack}
-          right={
-            <TouchableOpacity
-              style={styles.catalogButton}
-              onPress={() => {
-                setShowCatalogPicker((prev) => !prev);
-                setStatusMsg(null);
-              }}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel={
-                showCatalogPicker
-                  ? 'Cerrar el selector de ejercicios'
-                  : 'Sumar un ejercicio del catálogo'
-              }
-            >
-              <Text style={styles.catalogButtonText} numberOfLines={1}>
-                {showCatalogPicker ? 'Cerrar' : '+ Ejercicio'}
-              </Text>
-            </TouchableOpacity>
-          }
         />
 
         {statusMsg ? (
@@ -336,64 +483,81 @@ export default function RoutineEditorScreen() {
           )}
         </View>
 
-        {showCatalogPicker ? (
-          <View style={styles.pickerCard}>
-            <Text style={styles.sectionTitle}>Sumar un ejercicio</Text>
-            <Text style={styles.pickerHint}>
-              Se agrega al final del orden. Después lo podés mover con las
-              flechas.
-            </Text>
-
-            {availableCatalog.length === 0 ? (
-              <View style={styles.emptyCatalogBox}>
-                <Text style={styles.emptyText}>
-                  No quedan ejercicios del catálogo sin asignar a este día.
-                </Text>
-                <TouchableOpacity
-                  style={styles.secondaryButton}
-                  onPress={() => router.push('/exercises')}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.secondaryButtonText}>
-                    Ir al catálogo
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.pickerList}>
-                {availableCatalog.map((item) => (
-                  <TouchableOpacity
-                    key={item.id}
-                    style={styles.pickerItem}
-                    onPress={() => handleAssignFromCatalog(item)}
-                    activeOpacity={0.8}
-                  >
-                    <View style={styles.pickerItemInfo}>
-                      <Text style={styles.pickerItemName}>{item.name}</Text>
-                      <Text style={styles.pickerItemMeta}>
-                        {item.default_sets} ser · {item.min_reps}–{item.max_reps}{' '}
-                        reps{formatInitialWeight(item.initial_weight)}
-                      </Text>
-                    </View>
-                    <Text style={styles.pickerAddText}>+ Sumar</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-          </View>
-        ) : null}
-
         <View style={styles.section}>
           <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>
+            <Text style={[styles.sectionTitle, styles.sectionTitleFlex]} numberOfLines={1}>
               Ejercicios de {routine?.name || fallbackName}
             </Text>
-            <Text style={styles.orderHint}>en orden</Text>
+            <TouchableOpacity
+              style={styles.catalogButton}
+              onPress={() => {
+                setShowCatalogPicker((prev) => !prev);
+                setStatusMsg(null);
+              }}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={
+                showCatalogPicker
+                  ? 'Cerrar el selector de ejercicios'
+                  : 'Sumar un ejercicio del catálogo'
+              }
+            >
+              <Text style={styles.catalogButtonText} numberOfLines={1}>
+                {showCatalogPicker ? 'Cerrar' : '+ Ejercicio'}
+              </Text>
+            </TouchableOpacity>
           </View>
           <Text style={styles.sectionHint}>
-            Tocá un ejercicio para editarlo. Con ↑ ↓ cambiás el orden en que se
-            hacen; con ✕ lo sacás del día.
+            Tocá un ejercicio para editarlo. Mantenelo presionado y arrastralo
+            para cambiar el orden en que se hacen; con ✕ lo sacás del día.
           </Text>
+
+          {showCatalogPicker ? (
+            <View style={styles.pickerCard}>
+              <Text style={styles.sectionTitle}>Sumar un ejercicio</Text>
+              <Text style={styles.pickerHint}>
+                Se agrega al final del orden. Después lo podés mover manteniéndolo
+                presionado y arrastrándolo.
+              </Text>
+
+              {availableCatalog.length === 0 ? (
+                <View style={styles.emptyCatalogBox}>
+                  <Text style={styles.emptyText}>
+                    No quedan ejercicios del catálogo sin asignar a este día.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.secondaryButton}
+                    onPress={() => router.push('/exercises')}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      Ir al catálogo
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={styles.pickerList}>
+                  {availableCatalog.map((item) => (
+                    <TouchableOpacity
+                      key={item.id}
+                      style={styles.pickerItem}
+                      onPress={() => handleAssignFromCatalog(item)}
+                      activeOpacity={0.8}
+                    >
+                      <View style={styles.pickerItemInfo}>
+                        <Text style={styles.pickerItemName}>{item.name}</Text>
+                        <Text style={styles.pickerItemMeta}>
+                          {item.default_sets} ser · {item.min_reps}–{item.max_reps}{' '}
+                          reps{formatInitialWeight(item.initial_weight)}
+                        </Text>
+                      </View>
+                      <Text style={styles.pickerAddText}>+ Sumar</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </View>
+          ) : null}
 
           {dayExercises.length === 0 ? (
             <View style={styles.emptyDayBox}>
@@ -412,19 +576,62 @@ export default function RoutineEditorScreen() {
               </TouchableOpacity>
             </View>
           ) : (
-            <View style={styles.exerciseList}>
+            <View style={styles.exerciseList} {...panResponder.panHandlers}>
               {dayExercises.map((exercise, index) => {
-                const isFirst = index === 0;
-                const isLast = index === dayExercises.length - 1;
+                const draggedIndex = drag
+                  ? dayExercises.findIndex((item) => item.id === drag.id)
+                  : -1;
+                const isDragged = drag?.id === exercise.id;
+
+                // Los demás ejercicios se corren para dejar lugar.
+                let shift = 0;
+                if (drag && !isDragged) {
+                  const gap =
+                    (rowHeightsRef.current.get(drag.id) || 0) + ROW_GAP;
+                  if (
+                    draggedIndex < drag.overIndex &&
+                    index > draggedIndex &&
+                    index <= drag.overIndex
+                  ) {
+                    shift = -gap;
+                  } else if (
+                    draggedIndex > drag.overIndex &&
+                    index < draggedIndex &&
+                    index >= drag.overIndex
+                  ) {
+                    shift = gap;
+                  }
+                }
 
                 return (
-                  <View key={exercise.id} style={styles.exerciseRow}>
+                  <Animated.View
+                    key={exercise.id}
+                    onLayout={(event) => {
+                      rowHeightsRef.current.set(
+                        exercise.id,
+                        event.nativeEvent.layout.height
+                      );
+                    }}
+                    style={[
+                      styles.exerciseRow,
+                      isDragged
+                        ? [
+                            styles.exerciseRowDragging,
+                            { transform: [{ translateY: dragY }, { scale: 1.02 }] },
+                          ]
+                        : { transform: [{ translateY: shift }] },
+                    ]}
+                  >
                     <TouchableOpacity
                       style={styles.exerciseMain}
                       onPress={() => setEditingExercise(exercise)}
+                      onLongPress={() => startDrag(exercise, index)}
+                      onPressOut={handlePressOut}
+                      delayLongPress={350}
                       activeOpacity={0.8}
                       accessibilityRole="button"
                       accessibilityLabel={`Editar ${exercise.name}`}
+                      accessibilityHint="Mantené presionado y arrastrá para cambiar el orden"
                     >
                       <View style={styles.exerciseTitleLine}>
                         <View style={styles.positionBadge}>
@@ -440,90 +647,34 @@ export default function RoutineEditorScreen() {
                       </Text>
                     </TouchableOpacity>
 
-                    <View style={styles.actionGrid}>
-                      <View style={styles.actionRow}>
-                        <TouchableOpacity
-                          style={[
-                            styles.iconButton,
-                            isFirst && styles.iconButtonDisabled,
-                          ]}
-                          onPress={() => handleMoveExercise(exercise, 'up')}
-                          disabled={isFirst}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Subir ${exercise.name}`}
-                        >
-                          <Text
-                            style={[
-                              styles.iconText,
-                              isFirst && styles.iconTextDisabled,
-                            ]}
-                          >
-                            ↑
-                          </Text>
-                        </TouchableOpacity>
+                    <View style={styles.actionRow}>
+                      <TouchableOpacity
+                        style={styles.iconButton}
+                        onPress={() => setEditingExercise(exercise)}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Editar ${exercise.name}`}
+                      >
+                        <Text style={styles.iconText}>✎</Text>
+                      </TouchableOpacity>
 
-                        <TouchableOpacity
-                          style={[
-                            styles.iconButton,
-                            isLast && styles.iconButtonDisabled,
-                          ]}
-                          onPress={() => handleMoveExercise(exercise, 'down')}
-                          disabled={isLast}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Bajar ${exercise.name}`}
-                        >
-                          <Text
-                            style={[
-                              styles.iconText,
-                              isLast && styles.iconTextDisabled,
-                            ]}
-                          >
-                            ↓
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-
-                      <View style={styles.actionRow}>
-                        <TouchableOpacity
-                          style={styles.iconButton}
-                          onPress={() => setEditingExercise(exercise)}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Editar ${exercise.name}`}
-                        >
-                          <Text style={styles.iconText}>✎</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.iconButton, styles.removeButton]}
-                          onPress={() => setPendingRemoval(exercise)}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Quitar ${exercise.name} del día`}
-                        >
-                          <Text style={[styles.iconText, styles.removeText]}>
-                            ✕
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
+                      <TouchableOpacity
+                        style={[styles.iconButton, styles.removeButton]}
+                        onPress={() => setPendingRemoval(exercise)}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Quitar ${exercise.name} del día`}
+                      >
+                        <Text style={[styles.iconText, styles.removeText]}>
+                          ✕
+                        </Text>
+                      </TouchableOpacity>
                     </View>
-                  </View>
+                  </Animated.View>
                 );
               })}
             </View>
           )}
-
-          <TouchableOpacity
-            style={styles.daySettingsButton}
-            onPress={() => setDayFormVisible(true)}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.daySettingsText}>
-              ✎ Editar nombre y día de la semana
-            </Text>
-          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -532,13 +683,6 @@ export default function RoutineEditorScreen() {
         visible={Boolean(editingExercise)}
         onClose={() => setEditingExercise(null)}
         onSave={handleSaveExerciseEdit}
-      />
-
-      <RoutineFormModal
-        visible={dayFormVisible}
-        routine={routine}
-        onSubmit={handleSaveRoutineData}
-        onClose={() => setDayFormVisible(false)}
       />
 
       <ConfirmDialog
@@ -673,13 +817,12 @@ const createStyles = (colors) =>
     lineHeight: 18,
   },
   pickerCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.bgSoft,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
     borderRadius: radius.lg,
     padding: spacing.lg,
     gap: 10,
-    ...colors.cardShadow,
   },
   pickerHint: {
     color: colors.textMuted,
@@ -747,13 +890,6 @@ const createStyles = (colors) =>
     color: colors.text,
     letterSpacing: -0.2,
   },
-  orderHint: {
-    color: colors.primary,
-    fontSize: 10,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.8,
-  },
   sectionHint: {
     color: colors.textMuted,
     fontSize: 12,
@@ -778,6 +914,21 @@ const createStyles = (colors) =>
     paddingVertical: 9,
     paddingHorizontal: 10,
   },
+  exerciseRowDragging: {
+    zIndex: 20,
+    opacity: 0.92,
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primary,
+    borderWidth: 1.5,
+    ...colors.cardShadow,
+    shadowOpacity: 0.35,
+    elevation: 10,
+  },
+
+  sectionTitleFlex: {
+    flex: 1,
+  },
+
   exerciseMain: {
     flex: 1,
     gap: 3,
@@ -813,9 +964,6 @@ const createStyles = (colors) =>
     fontSize: 12,
     paddingLeft: 32,
   },
-  actionGrid: {
-    gap: 6,
-  },
   actionRow: {
     flexDirection: 'row',
     gap: 6,
@@ -830,37 +978,16 @@ const createStyles = (colors) =>
     borderWidth: 1,
     borderColor: colors.border,
   },
-  iconButtonDisabled: {
-    opacity: 0.35,
-  },
   iconText: {
     color: colors.textSecondary,
     fontSize: 14,
     fontWeight: '800',
-  },
-  iconTextDisabled: {
-    color: colors.textFaint,
   },
   removeButton: {
     borderColor: colors.dangerBorder,
   },
   removeText: {
     color: colors.danger,
-  },
-  daySettingsButton: {
-    marginTop: spacing.xs,
-    paddingVertical: 11,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    backgroundColor: colors.bgSoft,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderStyle: 'dashed',
-  },
-  daySettingsText: {
-    color: colors.textSecondary,
-    fontSize: 12.5,
-    fontWeight: '700',
   },
   primaryButton: {
     backgroundColor: colors.primaryStrong,

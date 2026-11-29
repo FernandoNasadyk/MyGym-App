@@ -15,12 +15,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { getDatabase } from '../db/database';
-import { getRoutines, getTodayRoutine } from '../db/routines';
+import { getActiveRoutines, getTodayRoutine } from '../db/routines';
 import { createBackup, serializeBackup } from '../db/backup';
 import {
   applyDraftPayload,
   buildDraftPayload,
-  deleteStaleDrafts,
+  clearWorkoutDraft,
+  deleteExpiredDrafts,
+  getPendingPastDrafts,
   getWorkoutDraft,
   saveWorkoutDraft,
 } from '../db/drafts';
@@ -36,7 +38,11 @@ import SettingsDrawer from '../components/settings-drawer';
 import ProgressBar from '../components/progress-bar';
 import WorkoutSummaryModal from '../components/workout-summary-modal';
 import RestoreBackupModal from '../components/restore-backup-modal';
+import PendingDraftModal from '../components/pending-draft-modal';
+import RestTimer from '../components/rest-timer';
+import { DEFAULT_REST_SETTINGS, getRestSettings, saveRestSettings } from '../db/settings';
 import {
+  formatDateLong,
   formatTodayLong,
   formatWeight,
   toISODate,
@@ -44,18 +50,16 @@ import {
 } from '../utils/format';
 import { parseWarmupSteps } from '../utils/warmup';
 import {
-  addSet,
   adjustWeight,
   buildInitialCollapsed,
   buildInitialDrafts,
-  buildInitialRir,
   buildWorkoutEntries,
   countCompleted,
   describeLastSets,
+  fitSetsToCount,
   isExerciseComplete,
   isSetFilled,
   isWorkoutComplete,
-  removeLastSet,
   sanitizeRepsInput,
   sanitizeWeightInput,
 } from '../utils/workout-draft';
@@ -67,15 +71,13 @@ function ExerciseCard({
   sets,
   lastSets,
   suggestion,
-  rir,
   collapsed,
   onToggle,
   onChangeSet,
   onStepWeight,
-  onAddSet,
-  onRemoveSet,
+  onToggleSet,
   onApplySuggestion,
-  onChangeRir,
+  onChangeSetRir,
 }) {
   const { styles, colors } = useStyles(createStyles);
   const complete = isExerciseComplete(sets);
@@ -147,133 +149,137 @@ function ExerciseCard({
           ) : null}
 
           {sets.map((set, setIndex) => {
-            const done = isSetFilled(set);
+            const confirmed = Boolean(set.done);
+            const canConfirm = isSetFilled(set);
             return (
-              <View key={setIndex} style={styles.setRow}>
-                <View style={[styles.setIndex, done && styles.setIndexDone]}>
-                  <Text
-                    style={[styles.setIndexText, done && styles.setIndexTextDone]}
+              <View key={setIndex} style={styles.setBlock}>
+                <View style={styles.setRow}>
+                  <View
+                    style={[styles.setIndex, confirmed && styles.setIndexDone]}
                   >
-                    {setIndex + 1}
-                  </Text>
-                </View>
+                    <Text
+                      style={[
+                        styles.setIndexText,
+                        confirmed && styles.setIndexTextDone,
+                      ]}
+                    >
+                      {setIndex + 1}
+                    </Text>
+                  </View>
 
-                <View style={styles.weightGroup}>
-                  <TouchableOpacity
-                    style={styles.stepButton}
-                    onPress={() => onStepWeight(setIndex, 'down')}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Bajar peso de la serie ${setIndex + 1}`}
-                  >
-                    <Text style={styles.stepText}>−</Text>
-                  </TouchableOpacity>
+                  <View style={styles.weightGroup}>
+                    <TouchableOpacity
+                      style={styles.stepButton}
+                      onPress={() => onStepWeight(setIndex, 'down')}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Bajar peso de la serie ${setIndex + 1}`}
+                    >
+                      <Text style={styles.stepText}>−</Text>
+                    </TouchableOpacity>
 
-                  <View style={styles.inputWrap}>
+                    <View style={styles.inputWrap}>
+                      <TextInput
+                        style={styles.input}
+                        keyboardType="decimal-pad"
+                        placeholder="0"
+                        placeholderTextColor={colors.textFaint}
+                        value={set.weight}
+                        onChangeText={(value) =>
+                          onChangeSet(setIndex, 'weight', sanitizeWeightInput(value))
+                        }
+                        selectTextOnFocus
+                        accessibilityLabel={`Kilos de la serie ${setIndex + 1}`}
+                      />
+                      <Text style={styles.inputUnit}>kg</Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.stepButton}
+                      onPress={() => onStepWeight(setIndex, 'up')}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Subir peso de la serie ${setIndex + 1}`}
+                    >
+                      <Text style={styles.stepText}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={[styles.inputWrap, styles.repsWrap]}>
                     <TextInput
                       style={styles.input}
-                      keyboardType="decimal-pad"
-                      placeholder="0"
+                      keyboardType="number-pad"
+                      placeholder={`${exercise.min_reps}-${exercise.max_reps}`}
                       placeholderTextColor={colors.textFaint}
-                      value={set.weight}
+                      value={set.reps}
                       onChangeText={(value) =>
-                        onChangeSet(setIndex, 'weight', sanitizeWeightInput(value))
+                        onChangeSet(setIndex, 'reps', sanitizeRepsInput(value))
                       }
                       selectTextOnFocus
-                      accessibilityLabel={`Kilos de la serie ${setIndex + 1}`}
+                      accessibilityLabel={`Repeticiones de la serie ${setIndex + 1}`}
                     />
-                    <Text style={styles.inputUnit}>kg</Text>
+                    <Text style={styles.inputUnit}>reps</Text>
                   </View>
 
                   <TouchableOpacity
-                    style={styles.stepButton}
-                    onPress={() => onStepWeight(setIndex, 'up')}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Subir peso de la serie ${setIndex + 1}`}
-                  >
-                    <Text style={styles.stepText}>+</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <View style={[styles.inputWrap, styles.repsWrap]}>
-                  <TextInput
-                    style={styles.input}
-                    keyboardType="number-pad"
-                    placeholder={`${exercise.min_reps}-${exercise.max_reps}`}
-                    placeholderTextColor={colors.textFaint}
-                    value={set.reps}
-                    onChangeText={(value) =>
-                      onChangeSet(setIndex, 'reps', sanitizeRepsInput(value))
-                    }
-                    selectTextOnFocus
-                    accessibilityLabel={`Repeticiones de la serie ${setIndex + 1}`}
-                  />
-                  <Text style={styles.inputUnit}>reps</Text>
-                </View>
-              </View>
-            );
-          })}
-
-          <View style={styles.setActions}>
-            <TouchableOpacity
-              style={styles.setActionButton}
-              onPress={onAddSet}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-            >
-              <Text style={styles.setActionText}>+ Serie</Text>
-            </TouchableOpacity>
-            {sets.length > 1 ? (
-              <TouchableOpacity
-                style={styles.setActionButton}
-                onPress={onRemoveSet}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-              >
-                <Text style={styles.setActionMuted}>− Quitar última</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          <View style={styles.rirBlock}>
-            <View style={styles.rirHeader}>
-              <Text style={styles.rirLabel}>RIR</Text>
-              <Text style={styles.rirHint}>
-                Repeticiones en reserva (opcional)
-              </Text>
-            </View>
-            <View style={styles.rirChips}>
-              {[null, ...RIR_OPTIONS].map((option) => {
-                const active = (rir ?? null) === option;
-                const label = option === null ? 'Sin RIR' : `RIR ${option}`;
-                return (
-                  <TouchableOpacity
-                    key={label}
-                    style={[styles.rirChip, active && styles.rirChipActive]}
-                    onPress={() => onChangeRir(option)}
+                    style={[
+                      styles.confirmSetButton,
+                      confirmed && styles.confirmSetButtonDone,
+                      !canConfirm && !confirmed && styles.confirmSetButtonDisabled,
+                    ]}
+                    onPress={() => onToggleSet(setIndex)}
+                    disabled={!canConfirm && !confirmed}
                     activeOpacity={0.8}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                     accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
+                    accessibilityState={{ checked: confirmed, disabled: !canConfirm && !confirmed }}
                     accessibilityLabel={
-                      option === null
-                        ? `${exercise.name}: sin RIR`
-                        : `${exercise.name}: RIR ${option}`
+                      confirmed
+                        ? `Serie ${setIndex + 1} confirmada. Tocá para deshacer`
+                        : `Confirmar serie ${setIndex + 1}`
                     }
                   >
                     <Text
                       style={[
-                        styles.rirChipText,
-                        active && styles.rirChipTextActive,
+                        styles.confirmSetText,
+                        confirmed && styles.confirmSetTextDone,
                       ]}
                     >
-                      {label}
+                      ✓
                     </Text>
                   </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
+                </View>
+
+                <View style={styles.setRirRow}>
+                  {[null, ...RIR_OPTIONS].map((option) => {
+                    const active = (set.rir ?? null) === option;
+                    const label = option === null ? 'Sin RIR' : `RIR ${option}`;
+                    return (
+                      <TouchableOpacity
+                        key={label}
+                        style={[styles.rirChip, active && styles.rirChipActive]}
+                        onPress={() => onChangeSetRir(setIndex, option)}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`Serie ${setIndex + 1}: ${label.toLowerCase()}`}
+                      >
+                        <Text
+                          style={[
+                            styles.rirChipText,
+                            active && styles.rirChipTextActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
         </View>
       )}
     </View>
@@ -299,7 +305,8 @@ export default function IndexScreen() {
   });
   const [drafts, setDrafts] = useState({});
   const [suggestions, setSuggestions] = useState(() => new Map());
-  const [rirByExercise, setRirByExercise] = useState({});
+  const [restSettings, setRestSettings] = useState(DEFAULT_REST_SETTINGS);
+  const [restRun, setRestRun] = useState(null);
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [warmupOpen, setWarmupOpen] = useState(true);
 
@@ -308,6 +315,9 @@ export default function IndexScreen() {
   const [confirmingFinish, setConfirmingFinish] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [draftNotice, setDraftNotice] = useState(null);
+  const [pendingDraft, setPendingDraft] = useState(null);
+  const [pendingBusy, setPendingBusy] = useState(false);
+  const [recoveryDate, setRecoveryDate] = useState(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [progressionWeeks, setProgressionWeeks] = useState(2);
@@ -319,12 +329,14 @@ export default function IndexScreen() {
   const loadedKeyRef = useRef(null);
   const loadedDateRef = useRef(toISODate());
   const draftsRef = useRef({});
-  const rirRef = useRef({});
+  const restCounterRef = useRef(0);
   const confirmTimerRef = useRef(null);
   const confirmArmedAtRef = useRef(0);
 
   // Borrador automático: qué se está mostrando y si la persona ya editó algo.
   const loadedRoutineIdRef = useRef(null);
+  // Fecha de una sesión pendiente que se está recuperando (null = hoy).
+  const workoutDateRef = useRef(null);
   const workoutExercisesRef = useRef([]);
   const dirtyRef = useRef(false);
   const finishingRef = useRef(false);
@@ -335,14 +347,6 @@ export default function IndexScreen() {
     setDrafts((previous) => {
       const next = typeof updater === 'function' ? updater(previous) : updater;
       draftsRef.current = next;
-      return next;
-    });
-  }, []);
-
-  const updateRir = useCallback((updater) => {
-    setRirByExercise((previous) => {
-      const next = typeof updater === 'function' ? updater(previous) : updater;
-      rirRef.current = next;
       return next;
     });
   }, []);
@@ -368,8 +372,7 @@ export default function IndexScreen() {
 
     const payload = buildDraftPayload(
       workoutExercisesRef.current,
-      draftsRef.current,
-      rirRef.current
+      draftsRef.current
     );
 
     draftWriteRef.current = draftWriteRef.current
@@ -389,21 +392,27 @@ export default function IndexScreen() {
       try {
         setErrorMsg(null);
         const db = await getDatabase();
-        const date = toISODate();
+        const date = workoutDateRef.current || toISODate();
+        setRecoveryDate(workoutDateRef.current);
 
-        // Borradores de hace más de 2 días ya no sirven.
-        const staleLimit = new Date();
-        staleLimit.setDate(staleLimit.getDate() - 2);
-        await deleteStaleDrafts(db, toISODate(staleLimit));
+        // Los borradores de 1 semana o más caducan. Si quedó uno sin terminar
+        // de un día anterior, se pide resolverlo antes de seguir.
+        await deleteExpiredDrafts(db);
+        if (!workoutDateRef.current) {
+          const pending = await getPendingPastDrafts(db);
+          setPendingDraft(pending[0] || null);
+        }
 
         const settings = await db.getFirstAsync(
           'SELECT progression_weeks FROM app_settings WHERE id = 1;'
         );
         const weeks = settings?.progression_weeks === 1 ? 1 : 2;
         setProgressionWeeks(weeks);
+        setRestSettings(await getRestSettings(db));
 
+        // Solo los días con ejercicios cargados cuentan como rutinas.
         const [allRoutines, today] = await Promise.all([
-          getRoutines(db),
+          getActiveRoutines(db),
           getTodayRoutine(db),
         ]);
         setRoutines(allRoutines);
@@ -414,6 +423,8 @@ export default function IndexScreen() {
           : null;
         if (chosenRoutineIdRef.current && !chosen) {
           chosenRoutineIdRef.current = null;
+          workoutDateRef.current = null;
+          setRecoveryDate(null);
         }
         const active = chosen || today || null;
         setActiveRoutine(active);
@@ -429,7 +440,6 @@ export default function IndexScreen() {
           workoutExercisesRef.current = [];
           setWorkout({ exercises: [], lastLogs: new Map(), session: null });
           updateDrafts({});
-          updateRir({});
           setSuggestions(new Map());
           return;
         }
@@ -461,48 +471,43 @@ export default function IndexScreen() {
           data.lastLogs,
           data.savedLogs
         );
-        const freshRir = buildInitialRir(data.exercises, data.savedLogs);
         if (reset || !sameWorkout) {
           // Si la app se cerró a medio entrenamiento, se recupera el borrador.
           let startDrafts = fresh;
-          let startRir = freshRir;
           let restored = false;
           const draft = await getWorkoutDraft(db, active.id, date);
           if (draft) {
-            ({
-              drafts: startDrafts,
-              rirByExercise: startRir,
-              restored,
-            } = applyDraftPayload(data.exercises, fresh, freshRir, draft));
+            ({ drafts: startDrafts, restored } = applyDraftPayload(
+              data.exercises,
+              fresh,
+              draft
+            ));
           }
           dirtyRef.current = false;
           setDraftNotice(
             restored ? 'Recuperamos lo que estabas cargando.' : null
           );
           updateDrafts(startDrafts);
-          updateRir(startRir);
+          setRestRun(null);
           // Al cargar el día: calentamiento y primer ejercicio abiertos, el
           // resto de los ejercicios contraídos.
           setCollapsed(buildInitialCollapsed(data.exercises));
           setWarmupOpen(true);
         } else {
           const previous = draftsRef.current;
-          const previousRir = rirRef.current;
           const merged = {};
-          const mergedRir = {};
           const newlyAdded = [];
           data.exercises.forEach((exercise, position) => {
             if (!previous[exercise.id] && position > 0) {
               newlyAdded.push(exercise.id);
             }
-            merged[exercise.id] = previous[exercise.id] || fresh[exercise.id];
-            mergedRir[exercise.id] =
-              exercise.id in previousRir
-                ? previousRir[exercise.id]
-                : freshRir[exercise.id];
+            // Si cambió la cantidad de series del ejercicio (se edita en la
+            // rutina o el catálogo), se acomoda lo ya cargado.
+            merged[exercise.id] = previous[exercise.id]
+              ? fitSetsToCount(previous[exercise.id], fresh[exercise.id])
+              : fresh[exercise.id];
           });
           updateDrafts(merged);
-          updateRir(mergedRir);
           // Un ejercicio sumado mientras estabas en otra pantalla entra contraído.
           if (newlyAdded.length > 0) {
             setCollapsed((current) => new Set([...current, ...newlyAdded]));
@@ -515,7 +520,7 @@ export default function IndexScreen() {
         setLoading(false);
       }
     },
-    [updateDrafts, updateRir]
+    [updateDrafts]
   );
 
   useFocusEffect(
@@ -548,20 +553,6 @@ export default function IndexScreen() {
     }));
   };
 
-  const handleAddSet = (exerciseId) => {
-    editDrafts((previous) => ({
-      ...previous,
-      [exerciseId]: addSet(previous[exerciseId]),
-    }));
-  };
-
-  const handleRemoveSet = (exerciseId) => {
-    editDrafts((previous) => ({
-      ...previous,
-      [exerciseId]: removeLastSet(previous[exerciseId]),
-    }));
-  };
-
   const handleApplySuggestion = (exerciseId, weight) => {
     editDrafts((previous) => ({
       ...previous,
@@ -572,11 +563,48 @@ export default function IndexScreen() {
     }));
   };
 
-  const handleChangeRir = (exerciseId, value) => {
+  const handleChangeSetRir = (exerciseId, setIndex, value) => {
     setStatusMsg(null);
-    dirtyRef.current = true;
-    setDraftNotice(null);
-    updateRir((previous) => ({ ...previous, [exerciseId]: value }));
+    editDrafts((previous) => ({
+      ...previous,
+      [exerciseId]: previous[exerciseId].map((set, index) =>
+        index === setIndex ? { ...set, rir: value } : set
+      ),
+    }));
+  };
+
+  // Confirmar una serie la marca como hecha y, si el cronómetro está activado
+  // en Ajustes, arranca el descanso. Tocar de nuevo deshace la confirmación.
+  const handleToggleSet = (exerciseId, setIndex) => {
+    const target = (draftsRef.current[exerciseId] || [])[setIndex];
+    if (!target) return;
+    if (!target.done && !isSetFilled(target)) return;
+
+    const confirming = !target.done;
+    setStatusMsg(null);
+    editDrafts((previous) => ({
+      ...previous,
+      [exerciseId]: previous[exerciseId].map((set, index) =>
+        index === setIndex ? { ...set, done: confirming } : set
+      ),
+    }));
+
+    if (confirming && restSettings.enabled) {
+      restCounterRef.current += 1;
+      setRestRun({ id: restCounterRef.current, seconds: restSettings.seconds });
+    }
+  };
+
+  const handleChangeRestSettings = async (patch) => {
+    setRestSettings((current) => ({ ...current, ...patch }));
+    if (patch.enabled === false) setRestRun(null);
+
+    try {
+      const db = await getDatabase();
+      setRestSettings(await saveRestSettings(db, patch));
+    } catch (err) {
+      console.error('Error guardando el cronómetro de descanso:', err);
+    }
   };
 
   const toggleCollapsed = (exerciseId) => {
@@ -590,6 +618,7 @@ export default function IndexScreen() {
 
   const chooseRoutine = (routine) => {
     chosenRoutineIdRef.current = routine ? routine.id : null;
+    workoutDateRef.current = null;
     setStatusMsg(null);
     setLoading(true);
     loadData({ reset: true });
@@ -621,6 +650,39 @@ export default function IndexScreen() {
 
     cancelFinish();
     handleFinish();
+  };
+
+  const handleLoadPendingDraft = async () => {
+    const draft = pendingDraft;
+    if (!draft || pendingBusy) return;
+
+    setPendingBusy(true);
+    setPendingDraft(null);
+    chosenRoutineIdRef.current = draft.routineId;
+    workoutDateRef.current = draft.sessionDate;
+    setStatusMsg(null);
+    setLoading(true);
+    await loadData({ reset: true });
+    setPendingBusy(false);
+  };
+
+  const handleDiscardPendingDraft = async () => {
+    const draft = pendingDraft;
+    if (!draft || pendingBusy) return;
+
+    try {
+      setPendingBusy(true);
+      const db = await getDatabase();
+      await clearWorkoutDraft(db, draft.routineId, draft.sessionDate);
+      // Si había otro borrador pendiente, el aviso vuelve con ese.
+      const remaining = await getPendingPastDrafts(db);
+      setPendingDraft(remaining[0] || null);
+    } catch (err) {
+      console.error('Error descartando el borrador:', err);
+      setStatusMsg('No se pudo descartar el borrador pendiente.');
+    } finally {
+      setPendingBusy(false);
+    }
   };
 
   const handleExportBackup = () => {
@@ -667,14 +729,11 @@ export default function IndexScreen() {
       const result = await saveWorkout(db, {
         routineId: activeRoutine.id,
         date: loadedDateRef.current,
-        entries: buildWorkoutEntries(
-          workout.exercises,
-          draftsRef.current,
-          rirRef.current
-        ),
+        entries: buildWorkoutEntries(workout.exercises, draftsRef.current),
       });
       dirtyRef.current = false;
       setDraftNotice(null);
+      setRestRun(null);
       setSummary(result);
     } catch (err) {
       console.error('Error guardando el entrenamiento:', err);
@@ -685,12 +744,22 @@ export default function IndexScreen() {
     }
   };
 
+  // Terminada una sesión recuperada, se vuelve al flujo de hoy.
+  const leaveRecovery = () => {
+    if (workoutDateRef.current) {
+      workoutDateRef.current = null;
+      chosenRoutineIdRef.current = null;
+    }
+  };
+
   const handleCloseSummary = () => {
+    leaveRecovery();
     setSummary(null);
     loadData({ reset: true });
   };
 
   const handleViewHistory = () => {
+    leaveRecovery();
     setSummary(null);
     loadData({ reset: true });
     router.push('/history');
@@ -719,7 +788,10 @@ export default function IndexScreen() {
   const progress = exercises.length > 0 ? completed / exercises.length : 0;
   const alreadySaved = Boolean(workout.session);
   const isTodayRoutine = Boolean(
-    activeRoutine && todayRoutine && activeRoutine.id === todayRoutine.id
+    !recoveryDate &&
+      activeRoutine &&
+      todayRoutine &&
+      activeRoutine.id === todayRoutine.id
   );
   const warmupSteps = parseWarmupSteps(activeRoutine?.warmup);
 
@@ -727,7 +799,7 @@ export default function IndexScreen() {
   useEffect(() => {
     clearTimeout(confirmTimerRef.current);
     setConfirmingFinish(false);
-  }, [drafts, rirByExercise, allDone]);
+  }, [drafts, allDone]);
 
   useEffect(() => () => clearTimeout(confirmTimerRef.current), []);
 
@@ -737,7 +809,7 @@ export default function IndexScreen() {
     clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(persistDraft, 600);
     return () => clearTimeout(draftTimerRef.current);
-  }, [drafts, rirByExercise, persistDraft]);
+  }, [drafts, persistDraft]);
 
   // ...y de inmediato cuando la app pasa a segundo plano.
   useEffect(() => {
@@ -811,8 +883,8 @@ export default function IndexScreen() {
       <View style={styles.emptyCard}>
         <Text style={styles.emptyTitle}>Armá tu primera rutina</Text>
         <Text style={styles.emptyText}>
-          Todavía no tenés días cargados. Creá uno, elegí qué día de la semana
-          es y sumale ejercicios.
+          Todavía no cargaste ejercicios en ningún día. Elegí un día de la
+          semana, de lunes a domingo, y sumale ejercicios.
         </Text>
         <TouchableOpacity
           style={styles.primaryButton}
@@ -830,9 +902,9 @@ export default function IndexScreen() {
           <Text style={styles.restGlyph}>☾</Text>
           <Text style={styles.restTitle}>Hoy toca descansar</Text>
           <Text style={styles.restText}>
-            No tenés una rutina asignada para el{' '}
+            No tenés ejercicios cargados para el{' '}
             {getDayLabel(getTodayCode()).toLowerCase()}. Si igual querés
-            entrenar, elegí uno de tus días.
+            entrenar, elegí uno de tus días con ejercicios.
           </Text>
         </View>
 
@@ -873,13 +945,12 @@ export default function IndexScreen() {
             <View style={styles.todayInfo}>
               <View style={styles.todayLabelRow}>
                 <Text style={styles.todayLabel}>
-                  {isTodayRoutine ? 'RUTINA DE HOY' : 'ENTRENAMIENTO LIBRE'}
+                  {recoveryDate
+                    ? 'ENTRENAMIENTO PENDIENTE'
+                    : isTodayRoutine
+                      ? 'RUTINA DE HOY'
+                      : 'ENTRENAMIENTO LIBRE'}
                 </Text>
-                {activeRoutine.is_extra === 1 ? (
-                  <View style={styles.extraBadge}>
-                    <Text style={styles.extraBadgeText}>EXTRA</Text>
-                  </View>
-                ) : null}
               </View>
               <Text style={styles.todayName} numberOfLines={2}>
                 {activeRoutine.name}
@@ -975,7 +1046,6 @@ export default function IndexScreen() {
               sets={drafts[exercise.id] || []}
               lastSets={workout.lastLogs.get(exercise.id)}
               suggestion={suggestions.get(Number(exercise.id)) ?? null}
-              rir={rirByExercise[exercise.id] ?? null}
               collapsed={collapsed.has(exercise.id)}
               onToggle={() => toggleCollapsed(exercise.id)}
               onChangeSet={(setIndex, field, value) =>
@@ -984,9 +1054,10 @@ export default function IndexScreen() {
               onStepWeight={(setIndex, direction) =>
                 handleStepWeight(exercise, setIndex, direction)
               }
-              onAddSet={() => handleAddSet(exercise.id)}
-              onRemoveSet={() => handleRemoveSet(exercise.id)}
-              onChangeRir={(value) => handleChangeRir(exercise.id, value)}
+              onToggleSet={(setIndex) => handleToggleSet(exercise.id, setIndex)}
+              onChangeSetRir={(setIndex, value) =>
+                handleChangeSetRir(exercise.id, setIndex, value)
+              }
               onApplySuggestion={() =>
                 handleApplySuggestion(
                   exercise.id,
@@ -1016,12 +1087,25 @@ export default function IndexScreen() {
         <ScrollView
           contentContainerStyle={[
             styles.scrollContent,
-            allDone && styles.scrollContentWithBar,
+            (allDone || restRun) && {
+              paddingBottom:
+                spacing.xxxl + (allDone ? 84 : 0) + (restRun ? 92 : 0),
+            },
           ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           {header}
+
+          {recoveryDate ? (
+            <View style={styles.noticeBox}>
+              <Text style={styles.statusText}>
+                Estás cargando la sesión pendiente del{' '}
+                {formatDateLong(recoveryDate)}. Al finalizar se guarda con esa
+                fecha.
+              </Text>
+            </View>
+          ) : null}
 
           {draftNotice ? (
           <View style={styles.noticeBox}>
@@ -1038,56 +1122,68 @@ export default function IndexScreen() {
           {content}
         </ScrollView>
 
-        {allDone ? (
-          <View style={styles.finishBar}>
-            <View style={styles.finishRow}>
-              {confirmingFinish && !saving ? (
-                <TouchableOpacity
-                  style={styles.finishCancel}
-                  onPress={cancelFinish}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cancelar finalización"
-                >
-                  <Text style={styles.finishCancelText}>Cancelar</Text>
-                </TouchableOpacity>
-              ) : null}
+        {restRun || allDone ? (
+          <View style={styles.bottomDock}>
+            {restRun ? (
+              <RestTimer
+                run={restRun}
+                soundEnabled={restSettings.sound}
+                onClose={() => setRestRun(null)}
+              />
+            ) : null}
 
-              <TouchableOpacity
-                style={[
-                  styles.finishButton,
-                  styles.finishButtonFlex,
-                  confirmingFinish && styles.finishButtonConfirm,
-                  saving && styles.finishButtonBusy,
-                ]}
-                onPress={handleFinishPress}
-                disabled={saving}
-                activeOpacity={0.88}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  confirmingFinish
-                    ? 'Confirmar: finalizar entrenamiento de hoy'
-                    : 'Finalizar entrenamiento de hoy'
-                }
-              >
-                {saving ? (
-                  <ActivityIndicator color={colors.onPrimary} />
-                ) : (
-                  <Text
-                    style={[
-                      styles.finishText,
-                      confirmingFinish && styles.finishTextConfirm,
-                    ]}
+          {allDone ? (
+            <View style={styles.finishBar}>
+              <View style={styles.finishRow}>
+                {confirmingFinish && !saving ? (
+                  <TouchableOpacity
+                    style={styles.finishCancel}
+                    onPress={cancelFinish}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancelar finalización"
                   >
-                    {confirmingFinish
-                      ? 'Tocá de nuevo para confirmar'
-                      : alreadySaved
-                        ? 'Actualizar entrenamiento'
-                        : 'Finalizar entrenamiento de hoy'}
-                  </Text>
-                )}
-              </TouchableOpacity>
+                    <Text style={styles.finishCancelText}>Cancelar</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <TouchableOpacity
+                  style={[
+                    styles.finishButton,
+                    styles.finishButtonFlex,
+                    confirmingFinish && styles.finishButtonConfirm,
+                    saving && styles.finishButtonBusy,
+                  ]}
+                  onPress={handleFinishPress}
+                  disabled={saving}
+                  activeOpacity={0.88}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    confirmingFinish
+                      ? 'Confirmar: finalizar entrenamiento de hoy'
+                      : 'Finalizar entrenamiento de hoy'
+                  }
+                >
+                  {saving ? (
+                    <ActivityIndicator color={colors.onPrimary} />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.finishText,
+                        confirmingFinish && styles.finishTextConfirm,
+                      ]}
+                    >
+                      {confirmingFinish
+                        ? 'Tocá de nuevo para confirmar'
+                        : alreadySaved
+                          ? 'Actualizar entrenamiento'
+                          : 'Finalizar entrenamiento de hoy'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
             </View>
+          ) : null}
           </View>
         ) : null}
       </KeyboardAvoidingView>
@@ -1101,8 +1197,17 @@ export default function IndexScreen() {
         catalogCount={catalogCount}
         routinesCount={routines.length}
         onNavigate={(path) => router.push(path)}
+        restSettings={restSettings}
+        onChangeRestSettings={handleChangeRestSettings}
         onExportBackup={handleExportBackup}
         onRestoreBackup={handleOpenRestore}
+      />
+
+      <PendingDraftModal
+        draft={pendingDraft}
+        busy={pendingBusy}
+        onLoad={handleLoadPendingDraft}
+        onDiscard={handleDiscardPendingDraft}
       />
 
       <RestoreBackupModal
@@ -1137,9 +1242,6 @@ const createStyles = (colors) =>
     paddingTop: spacing.md,
     paddingBottom: spacing.xxxl,
     gap: spacing.md,
-  },
-  scrollContentWithBar: {
-    paddingBottom: 120,
   },
   brandRow: {
     flexDirection: 'row',
@@ -1231,20 +1333,6 @@ const createStyles = (colors) =>
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1.4,
-  },
-  extraBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: radius.pill,
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-  },
-  extraBadgeText: {
-    color: colors.primaryText,
-    fontSize: 8.5,
-    fontWeight: '800',
-    letterSpacing: 0.8,
   },
   todayName: {
     color: colors.text,
@@ -1456,14 +1544,82 @@ const createStyles = (colors) =>
     fontSize: 12,
     fontWeight: '800',
   },
+  setBlock: {
+    gap: 6,
+  },
+
+  setRirRow: {
+    flexDirection: 'row',
+    gap: 6,
+    // Alineados con los campos de la serie (debajo del número de serie)
+    marginLeft: 32,
+  },
+
+  rirChip: {
+    flex: 1,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+
+  rirChipActive: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primaryBorder,
+  },
+
+  rirChipText: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  rirChipTextActive: {
+    color: colors.primaryText,
+  },
+
+  confirmSetButton: {
+    width: 38,
+    height: 42,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: colors.primaryBorder,
+  },
+
+  confirmSetButtonDone: {
+    backgroundColor: colors.primaryStrong,
+    borderColor: colors.primaryStrong,
+  },
+
+  confirmSetButtonDisabled: {
+    opacity: 0.4,
+    borderColor: colors.border,
+  },
+
+  confirmSetText: {
+    color: colors.primaryText,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+
+  confirmSetTextDone: {
+    color: colors.onPrimary,
+  },
+
   setRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
   },
   setIndex: {
-    width: 26,
-    height: 26,
+    width: 24,
+    height: 24,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1484,13 +1640,13 @@ const createStyles = (colors) =>
     color: colors.primaryText,
   },
   weightGroup: {
-    flex: 1.5,
+    flex: 1.45,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
   stepButton: {
-    width: 32,
+    width: 28,
     height: 42,
     borderRadius: radius.sm,
     alignItems: 'center',
@@ -1517,7 +1673,7 @@ const createStyles = (colors) =>
     paddingHorizontal: 8,
   },
   repsWrap: {
-    flex: 0.9,
+    flex: 1,
   },
   input: {
     flex: 1,
@@ -1532,71 +1688,6 @@ const createStyles = (colors) =>
     fontSize: 10,
     fontWeight: '700',
   },
-  setActions: {
-    flexDirection: 'row',
-    gap: spacing.lg,
-    marginTop: spacing.xs,
-  },
-  setActionButton: {
-    paddingVertical: 6,
-  },
-  setActionText: {
-    color: colors.primaryText,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  setActionMuted: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  rirBlock: {
-    gap: spacing.sm,
-    marginTop: spacing.sm,
-    paddingTop: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-  },
-  rirHeader: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: spacing.sm,
-  },
-  rirLabel: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  rirHint: {
-    flex: 1,
-    color: colors.textFaint,
-    fontSize: 11,
-  },
-  rirChips: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  rirChip: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  rirChipActive: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primaryBorder,
-  },
-  rirChipText: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  rirChipTextActive: {
-    color: colors.primaryText,
-  },
   footnote: {
     color: colors.textFaint,
     fontSize: 11,
@@ -1604,11 +1695,13 @@ const createStyles = (colors) =>
     textAlign: 'center',
     marginTop: spacing.xs,
   },
-  finishBar: {
+  bottomDock: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  finishBar: {
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
     paddingBottom: spacing.lg,

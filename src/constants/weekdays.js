@@ -27,13 +27,8 @@ export function getTodayCode(date = new Date()) {
   return WEEKDAY_CODES[date.getDay()];
 }
 
-export function isExtraCode(dayCode) {
-  return typeof dayCode === 'string' && dayCode.startsWith('EXTRA');
-}
-
-/** Etiqueta para mostrar: "Miércoles" o "Extra". */
+/** Etiqueta para mostrar: "Miércoles". */
 export function getDayLabel(dayCode) {
   if (!dayCode) return 'Sin día';
-  if (isExtraCode(dayCode)) return 'Extra';
   return WEEKDAY_LABELS[dayCode] || dayCode;
 }

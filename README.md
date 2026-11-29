@@ -6,7 +6,7 @@ App personal para seguir una rutina de gimnasio. Corre con **Expo + React Native
 
 - **Pantalla de inicio = entrenar**: muestra solo la rutina del día de hoy (si hoy es miércoles, aparece el día Miércoles). Cargás kg y repeticiones de cada serie y, cuando completás todos los ejercicios, aparece **Finalizar entrenamiento de hoy**, que guarda toda la sesión de una vez.
 - **Día de descanso**: si hoy no tenés rutina, la pantalla lo dice y te deja elegir otro día para entrenar igual.
-- **Rutinas** (Ajustes → Rutinas): crear, renombrar, mover y eliminar días (un día por día de la semana, más días Extra), con su calentamiento editable y sus ejercicios en orden.
+- **Rutinas** (Ajustes → Rutinas): la semana es fija, de lunes a domingo. Elegís un día y le cargás sus ejercicios (con calentamiento editable y orden). Un día es rutina activa en la pantalla de inicio solo si tiene al menos un ejercicio; sin ejercicios queda como descanso.
 - **Catálogo de ejercicios** con series por defecto, rango de repeticiones y peso inicial (se precarga al entrenar); baja lógica que no borra el historial.
 - **Historial completo** con filtro por ejercicio, totales (sesiones, series, volumen, mejor peso) y carga de a 10 sesiones.
 - **Sugerencia de progresión**: si cumplís el máximo de reps con el mismo peso y pasó el período de 1 o 2 semanas (configurable en Ajustes), te propone subir el peso en saltos fijos de 2,5 kg.
@@ -16,7 +16,7 @@ App personal para seguir una rutina de gimnasio. Corre con **Expo + React Native
 
 - **Inicio**: rutina de hoy y acceso a Ajustes (☰). No se edita nada acá.
 - **Ajustes** (panel lateral): Rutinas, historial, catálogo y ventana de progresión.
-- **Rutinas** → **Editar día**: calentamiento, ejercicios, orden y datos del día.
+- **Rutinas** → tocar un día: calentamiento, ejercicios y orden (mantené presionado un ejercicio y arrastralo para reordenarlo).
 - **Historial**: sesiones expandibles con el detalle de cada serie y filtro por ejercicio.
 
 ## Cómo correrla
@@ -37,7 +37,7 @@ La base se crea sola la primera vez (`my_gym.db`) y se migra automáticamente en
 src/app/                 rutas de Expo Router (una pantalla por archivo)
   _layout.jsx            Stack raíz + barra de estado
   index.jsx              inicio: entrenamiento del día y botón Finalizar
-  routines.jsx           lista de días (crear, mover, editar, eliminar)
+  routines.jsx           los 7 días de la semana (tocar uno para cargar ejercicios)
   routine.jsx            editor de un día: calentamiento y ejercicios
   exercises.jsx          catálogo de ejercicios
   history.jsx            historial completo con filtro por ejercicio
@@ -49,7 +49,7 @@ src/constants/
 src/db/
   schema.js              esquema SQL (compartido con los tests)
   database.js            apertura, migraciones y datos iniciales
-  routines.js            alta, edición, baja y orden de los días
+  routines.js            semana fija (lunes a domingo) y rutinas activas
   day-exercises.js       catálogo y orden de ejercicios por día
   workout.js             datos del entrenamiento, guardado y progresión
   history.js             historial paginado, filtro y totales
@@ -74,17 +74,11 @@ scripts/test-db.mjs      tests con node:sqlite
 ## Chequeos
 
 ```bash
-npm run test:db     # 32 tests de días, entrenamiento, progresión, RIR, borrador, progreso, respaldo, historial y formato
+npm run test:db     # 37 tests de días, entrenamiento, progresión, RIR, borrador, progreso, respaldo, historial y formato
 npx tsc --noEmit    # typecheck (también revisa la sintaxis de los .jsx)
 ```
 
 `npx expo lint` todavía no está configurado (falta instalar ESLint + `eslint-config-expo`).
-
-## Próximos pasos posibles
-
-- Exportar/importar la base para backup.
-- Reordenar con arrastrar y soltar (hoy se usan flechas ↑ ↓).
-- Guardar el borrador del entrenamiento en curso por si se cierra la app antes de finalizar.
 
 ## Ajustes: tema y respaldo
 
@@ -101,3 +95,16 @@ npx tsc --noEmit    # typecheck (también revisa la sintaxis de los .jsx)
 - **Borrador automático**: lo que cargás en la rutina del día se guarda en `workout_drafts` (SQLite) al
   editar y al pasar a segundo plano, y se recupera aunque cierres la app por completo. Se borra al finalizar
   la sesión.
+- **Borradores pendientes**: si queda un borrador sin terminar de un día anterior (con menos de 7 días), al
+  abrir la app aparece un aviso obligatorio: *Cargar ahora* (lo recupera y se guarda con la fecha original) o
+  *Descartar*. Si cierras la app sin elegir, el aviso vuelve. A los 7 días el borrador caduca solo.
+
+## Series, RIR y cronómetro de descanso
+
+- Las series de cada ejercicio se definen al editarlo (rutina o catálogo); en el entrenamiento ya no se agregan ni
+  se quitan. Cada serie tiene su propio **RIR** (Sin RIR / 1 / 2 / 3, opcional) y un botón **✓** para confirmarla.
+- **Cronómetro de descanso** (Ajustes → Descanso): se activa o desactiva, se elige la duración (15 s a 10 min) y
+  arranca al confirmar una serie. Al terminar **siempre vibra**; el **sonido** es opcional.
+- El sonido usa `expo-audio`, que no está instalado por defecto (para no sumar peso ni tocar el lock). Se detecta
+  solo: para habilitarlo, `npx expo install expo-audio` y volver a compilar. Sin eso, el cronómetro vibra y el
+  interruptor de sonido queda deshabilitado.

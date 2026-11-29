@@ -20,6 +20,7 @@ import {
   removeExerciseFromDay,
   updateExercise,
 } from '../db/day-exercises';
+import { getRoutines } from '../db/routines';
 import ExerciseEditorModal from '../components/exercise-editor-modal';
 import ConfirmDialog from '../components/confirm-dialog';
 import ScreenHeader from '../components/screen-header';
@@ -35,6 +36,8 @@ export default function ExercisesCatalogScreen() {
   const [exercises, setExercises] = useState([]);
   const [assignedMap, setAssignedMap] = useState(() => new Map());
   const [search, setSearch] = useState('');
+  // El formulario de nuevo ejercicio arranca cerrado.
+  const [showForm, setShowForm] = useState(false);
 
   // Formulario de nuevo ejercicio
   const [name, setName] = useState('');
@@ -57,10 +60,8 @@ export default function ExercisesCatalogScreen() {
       setStatusMsg(null);
       const db = await getDatabase();
 
-      const routineRows = await db.getAllAsync(
-        'SELECT * FROM routines ORDER BY sort_order ASC;'
-      );
-      setRoutines(routineRows);
+      // Los 7 días de la semana, de lunes a domingo
+      setRoutines(await getRoutines(db));
 
       const exerciseRows = await db.getAllAsync(
         'SELECT * FROM exercises WHERE is_active = 1 ORDER BY name COLLATE NOCASE ASC;'
@@ -107,6 +108,18 @@ export default function ExercisesCatalogScreen() {
     setSelectedRoutineIds([]);
   };
 
+  const handleOpenForm = () => {
+    setStatusMsg(null);
+    setShowForm(true);
+  };
+
+  // Cancelar descarta lo escrito y cierra el formulario sin guardar.
+  const handleCancelForm = () => {
+    resetForm();
+    setStatusMsg(null);
+    setShowForm(false);
+  };
+
   const handleCreateExercise = async () => {
     try {
       setSaving(true);
@@ -128,6 +141,7 @@ export default function ExercisesCatalogScreen() {
       }
 
       resetForm();
+      setShowForm(false);
       await loadCatalog();
       setStatusMsg(
         created.reactivated
@@ -225,6 +239,17 @@ export default function ExercisesCatalogScreen() {
           onBack={handleGoBack}
         />
 
+        {!showForm ? (
+          <TouchableOpacity
+            style={styles.newExerciseButton}
+            onPress={handleOpenForm}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Cargar nuevo ejercicio"
+          >
+            <Text style={styles.newExerciseButtonText}>+ Cargar nuevo ejercicio</Text>
+          </TouchableOpacity>
+        ) : (
         <View style={styles.formCard}>
           <Text style={styles.sectionTitle}>Nuevo ejercicio</Text>
 
@@ -305,17 +330,33 @@ export default function ExercisesCatalogScreen() {
             })}
           </View>
 
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={handleCreateExercise}
-            disabled={saving}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.primaryButtonText}>
-              {saving ? 'Guardando...' : 'Guardar en catálogo'}
-            </Text>
-          </TouchableOpacity>
+          <View style={styles.formActions}>
+            <TouchableOpacity
+              style={styles.cancelButton}
+              onPress={handleCancelForm}
+              disabled={saving}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Cancelar y cerrar el formulario"
+            >
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.primaryButton, styles.formActionFlex]}
+              onPress={handleCreateExercise}
+              disabled={saving}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Guardar el ejercicio en el catálogo"
+            >
+              <Text style={styles.primaryButtonText}>
+                {saving ? 'Guardando...' : 'Guardar'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
+        )}
 
         {statusMsg && (
           <View style={styles.statusBox}>
@@ -337,8 +378,8 @@ export default function ExercisesCatalogScreen() {
 
           {exercises.length === 0 ? (
             <Text style={styles.emptyText}>
-              Todavía no cargaste ejercicios. Empezá agregando los de tu Excel
-              arriba.
+              Todavía no cargaste ejercicios. Tocá "Cargar nuevo ejercicio"
+              para agregar el primero.
             </Text>
           ) : (
             <>
@@ -592,6 +633,48 @@ const createStyles = (colors) =>
     fontWeight: '700',
     fontSize: 15,
   },
+  newExerciseButton: {
+    backgroundColor: colors.primaryStrong,
+    paddingVertical: 14,
+    borderRadius: radius.lg,
+    alignItems: 'center',
+    ...colors.cardShadow,
+  },
+
+  newExerciseButtonText: {
+    color: colors.onPrimary,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+
+  formActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: spacing.xs,
+  },
+
+  formActionFlex: {
+    flex: 1,
+    marginTop: 0,
+  },
+
+  cancelButton: {
+    flex: 1,
+    backgroundColor: colors.bgSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  cancelButtonText: {
+    color: colors.textSecondary,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
   statusBox: {
     backgroundColor: colors.surface,
     borderLeftWidth: 4,

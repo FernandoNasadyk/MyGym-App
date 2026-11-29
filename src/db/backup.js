@@ -9,6 +9,8 @@
  * como arreglos, para que el texto pese lo menos posible.
  */
 
+import { ensureWeekRoutines } from './routines.js';
+
 export const BACKUP_FORMAT = 'my-gym-backup';
 export const BACKUP_VERSION = 1;
 
@@ -185,6 +187,9 @@ export async function restoreBackup(db, backup) {
         );
       }
     }
+
+    // Por si la copia no traía todos los días de la semana
+    await ensureWeekRoutines(db);
 
     // Por si la copia no traía los ajustes
     await db.runAsync(

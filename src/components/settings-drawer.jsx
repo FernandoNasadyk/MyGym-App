@@ -6,9 +6,18 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
+  Switch,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { radius, spacing } from '../constants/app-theme';
+import {
+  REST_MAX_SECONDS,
+  REST_MIN_SECONDS,
+  REST_PRESETS,
+  REST_STEP_SECONDS,
+} from '../constants/training';
+import { formatRestDuration } from '../utils/format';
+import { isRestSoundAvailable } from '../utils/rest-alert';
 import { useAppTheme, useStyles } from './theme-provider';
 
 function NavRow({ glyph, title, subtitle, onPress }) {
@@ -48,11 +57,15 @@ export default function SettingsDrawer({
   catalogCount,
   routinesCount = 0,
   onNavigate,
+  restSettings,
+  onChangeRestSettings,
   onExportBackup,
   onRestoreBackup,
 }) {
-  const { styles } = useStyles(createStyles);
+  const { styles, colors } = useStyles(createStyles);
   const { mode, setMode } = useAppTheme();
+  const rest = restSettings || { enabled: true, seconds: 90, sound: false };
+  const soundAvailable = isRestSoundAvailable();
 
   const navigateTo = (path) => {
     onClose();
@@ -104,8 +117,8 @@ export default function SettingsDrawer({
               <NavRow
                 glyph="▤"
                 title="Rutinas"
-                subtitle={`Creá y editá tus días · ${routinesCount} ${
-                  routinesCount === 1 ? 'día cargado' : 'días cargados'
+                subtitle={`Cargá ejercicios en cada día · ${routinesCount} ${
+                  routinesCount === 1 ? 'día activo' : 'días activos'
                 }`}
                 onPress={() => navigateTo('/routines')}
               />
@@ -170,6 +183,120 @@ export default function SettingsDrawer({
                   );
                 })}
               </View>
+            </View>
+
+            <Text style={styles.sectionLabel}>Descanso</Text>
+
+            <View style={styles.card}>
+              <View style={styles.switchRow}>
+                <View style={styles.switchText}>
+                  <Text style={styles.cardTitle}>Cronómetro de descanso</Text>
+                  <Text style={styles.cardHint}>
+                    Se inicia solo al confirmar una serie con ✓.
+                  </Text>
+                </View>
+                <Switch
+                  value={rest.enabled}
+                  onValueChange={(value) => onChangeRestSettings?.({ enabled: value })}
+                  trackColor={{ false: colors.surfaceHigh, true: colors.primaryBorder }}
+                  thumbColor={rest.enabled ? colors.primary : colors.textFaint}
+                  accessibilityLabel="Activar el cronómetro de descanso"
+                />
+              </View>
+
+              <View style={rest.enabled ? null : styles.dimmed}>
+                <Text style={styles.cardTitle}>Duración</Text>
+
+                <View style={styles.restStepper}>
+                  <TouchableOpacity
+                    style={[
+                      styles.restStepButton,
+                      rest.seconds <= REST_MIN_SECONDS && styles.restStepDisabled,
+                    ]}
+                    onPress={() =>
+                      onChangeRestSettings?.({ seconds: rest.seconds - REST_STEP_SECONDS })
+                    }
+                    disabled={!rest.enabled || rest.seconds <= REST_MIN_SECONDS}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Restar 15 segundos al descanso"
+                  >
+                    <Text style={styles.restStepText}>−</Text>
+                  </TouchableOpacity>
+
+                  <Text style={styles.restDuration}>
+                    {formatRestDuration(rest.seconds)}
+                  </Text>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.restStepButton,
+                      rest.seconds >= REST_MAX_SECONDS && styles.restStepDisabled,
+                    ]}
+                    onPress={() =>
+                      onChangeRestSettings?.({ seconds: rest.seconds + REST_STEP_SECONDS })
+                    }
+                    disabled={!rest.enabled || rest.seconds >= REST_MAX_SECONDS}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Sumar 15 segundos al descanso"
+                  >
+                    <Text style={styles.restStepText}>+</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.restPresets}>
+                  {REST_PRESETS.map((seconds) => {
+                    const active = rest.seconds === seconds;
+                    return (
+                      <TouchableOpacity
+                        key={seconds}
+                        style={[styles.restPreset, active && styles.optionActive]}
+                        onPress={() => onChangeRestSettings?.({ seconds })}
+                        disabled={!rest.enabled}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`Descanso de ${formatRestDuration(seconds)}`}
+                      >
+                        <Text
+                          style={[
+                            styles.optionText,
+                            active && styles.optionTextActive,
+                          ]}
+                        >
+                          {formatRestDuration(seconds)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.switchRow}>
+                <View style={styles.switchText}>
+                  <Text style={styles.cardTitle}>Sonido al terminar</Text>
+                  <Text style={styles.cardHint}>
+                    {soundAvailable
+                      ? 'Además de la vibración, suena un aviso al terminar.'
+                      : 'No disponible en esta compilación. Solo vibra.'}
+                  </Text>
+                </View>
+                <Switch
+                  value={rest.sound && soundAvailable}
+                  onValueChange={(value) => onChangeRestSettings?.({ sound: value })}
+                  disabled={!soundAvailable}
+                  trackColor={{ false: colors.surfaceHigh, true: colors.primaryBorder }}
+                  thumbColor={rest.sound && soundAvailable ? colors.primary : colors.textFaint}
+                  accessibilityLabel="Activar el sonido al terminar el descanso"
+                />
+              </View>
+
+              <Text style={styles.cardHint}>
+                La vibración siempre está activa cuando termina la cuenta.
+              </Text>
             </View>
 
             <Text style={styles.sectionLabel}>Apariencia</Text>
@@ -257,7 +384,7 @@ export default function SettingsDrawer({
               </Text>
             </View>
 
-            <Text style={styles.footer}>My Gym · v1.1.0</Text>
+            <Text style={styles.footer}>My Gym · v1.1.1</Text>
           </ScrollView>
         </SafeAreaView>
       </View>
@@ -401,6 +528,78 @@ const createStyles = (colors) =>
     fontSize: 12,
     lineHeight: 17,
   },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+
+  switchText: {
+    flex: 1,
+    gap: 2,
+  },
+
+  dimmed: {
+    opacity: 0.45,
+  },
+
+  restStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.lg,
+    marginVertical: spacing.sm,
+  },
+
+  restStepButton: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceHigh,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+
+  restStepDisabled: {
+    opacity: 0.4,
+  },
+
+  restStepText: {
+    color: colors.primaryText,
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: -2,
+  },
+
+  restDuration: {
+    minWidth: 84,
+    textAlign: 'center',
+    color: colors.text,
+    fontSize: 24,
+    fontWeight: '800',
+  },
+
+  restPresets: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+
+  restPreset: {
+    flexGrow: 1,
+    minWidth: 56,
+    paddingVertical: 9,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+
   options: {
     flexDirection: 'row',
     gap: spacing.sm,

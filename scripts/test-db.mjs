@@ -15,6 +15,13 @@ import {
   summarizeBackup,
 } from '../src/db/backup.js';
 import { WEIGHT_STEP } from '../src/constants/training.js';
+import { addMissingColumns } from '../src/db/migrations.js';
+import {
+  DEFAULT_REST_SETTINGS,
+  getRestSettings,
+  normalizeRestSeconds,
+  saveRestSettings,
+} from '../src/db/settings.js';
 import {
   PROGRESS_MODES,
   buildProgressMessage,
@@ -25,7 +32,10 @@ import {
   applyDraftPayload,
   buildDraftPayload,
   clearWorkoutDraft,
+  deleteExpiredDrafts,
   deleteStaleDrafts,
+  getOldestValidDraftDate,
+  getPendingPastDrafts,
   getWorkoutDraft,
   saveWorkoutDraft,
 } from '../src/db/drafts.js';
@@ -37,7 +47,7 @@ import {
   getDayExercises,
   getExercisesOutsideDay,
   getRoutineExerciseNames,
-  moveExerciseInDay,
+  reorderExercisesInDay,
   normalizeAllDayOrders,
   normalizeExerciseInput,
   removeExerciseFromDay,
@@ -57,28 +67,28 @@ import {
   saveWorkout,
 } from '../src/db/workout.js';
 import {
-  createRoutine,
-  deleteRoutine,
+  ensureWeekRoutines,
+  getActiveRoutines,
+  getRoutines,
   getTodayRoutine,
-  updateRoutine,
 } from '../src/db/routines.js';
 import {
-  addSet,
   adjustWeight,
   buildInitialCollapsed,
   buildInitialDrafts,
-  buildInitialRir,
+  fitSetsToCount,
   buildWorkoutEntries,
   countCompleted,
   describeLastSets,
   isWorkoutComplete,
-  removeLastSet,
   sanitizeRepsInput,
   sanitizeWeightInput,
 } from '../src/utils/workout-draft.js';
 import {
   formatDateShort,
+  formatClock,
   formatInitialWeight,
+  formatRestDuration,
   formatNumber,
   formatRelativeDate,
   formatWeight,
@@ -133,10 +143,10 @@ async function freshDb() {
   const db = createAdapter();
   await db.execAsync(SCHEMA_SQL);
   await db.runAsync(
-    "INSERT INTO routines (name, day_code, is_extra, sort_order) VALUES ('Lunes', 'LUN', 0, 1);"
+    "INSERT INTO routines (name, day_code, sort_order) VALUES ('Lunes', 'LUN', 1);"
   );
   await db.runAsync(
-    "INSERT INTO routines (name, day_code, is_extra, sort_order) VALUES ('Miércoles', 'MIE', 0, 2);"
+    "INSERT INTO routines (name, day_code, sort_order) VALUES ('Miércoles', 'MIE', 2);"
   );
   return db;
 }
@@ -183,33 +193,50 @@ test('agregar ejercicios los pone al final, sin duplicados', async () => {
   assert.deepEqual(await orderOf(db, 1), [bench, row, squat]);
 });
 
-test('mover arriba/abajo cambia el orden y respeta los extremos', async () => {
+test('reordenar (arrastrar) guarda el nuevo orden y valida los ids', async () => {
+  const db = await freshDb();
+  const a = await addExercise(db, 'A');
+  const b = await addExercise(db, 'B');
+  const c = await addExercise(db, 'C');
+  const d = await addExercise(db, 'D');
+  for (const id of [a, b, c, d]) await appendExerciseToDay(db, 1, id);
+
+  // Arrastrar el último al principio
+  assert.equal(await reorderExercisesInDay(db, 1, [d, a, b, c]), true);
+  assert.deepEqual(await orderOf(db, 1), [d, a, b, c]);
+
+  // Arrastrar el primero al medio
+  assert.equal(await reorderExercisesInDay(db, 1, [a, b, d, c]), true);
+  assert.deepEqual(await orderOf(db, 1), [a, b, d, c]);
+
+  // Mismo orden: no cambia nada
+  assert.equal(await reorderExercisesInDay(db, 1, [a, b, d, c]), false);
+
+  // Ids que no coinciden con el día: error y el orden queda igual
+  await assert.rejects(() => reorderExercisesInDay(db, 1, [a, b, d]), /orden/);
+  await assert.rejects(() => reorderExercisesInDay(db, 1, [a, a, b, c]), /orden/);
+  await assert.rejects(() => reorderExercisesInDay(db, 1, [a, b, d, 999]), /orden/);
+  assert.deepEqual(await orderOf(db, 1), [a, b, d, c]);
+
+  // Queda numerado 1..n y el orden sobrevive a normalizar
+  await normalizeAllDayOrders(db);
+  assert.deepEqual(await orderOf(db, 1), [a, b, d, c]);
+  const nums = await db.getAllAsync('SELECT sort_order FROM routine_exercises WHERE routine_id = 1 ORDER BY sort_order;');
+  assert.deepEqual(nums.map((r) => Number(r.sort_order)), [1, 2, 3, 4]);
+});
+
+test('reordenar no mueve ejercicios dados de baja del catálogo', async () => {
   const db = await freshDb();
   const a = await addExercise(db, 'A');
   const b = await addExercise(db, 'B');
   const c = await addExercise(db, 'C');
   for (const id of [a, b, c]) await appendExerciseToDay(db, 1, id);
+  await db.runAsync('UPDATE exercises SET is_active = 0 WHERE id = ?;', [b]); // oculto en el medio
 
-  assert.equal(await moveExerciseInDay(db, 1, c, 'up'), true);
-  assert.deepEqual(await orderOf(db, 1), [a, c, b]);
-
-  assert.equal(await moveExerciseInDay(db, 1, c, 'up'), true);
-  assert.deepEqual(await orderOf(db, 1), [c, a, b]);
-
-  // Ya está primero: no cambia nada
-  assert.equal(await moveExerciseInDay(db, 1, c, 'up'), false);
-  assert.deepEqual(await orderOf(db, 1), [c, a, b]);
-
-  assert.equal(await moveExerciseInDay(db, 1, c, 'down'), true);
-  assert.deepEqual(await orderOf(db, 1), [a, c, b]);
-
-  // Ya está último
-  assert.equal(await moveExerciseInDay(db, 1, b, 'down'), false);
-  assert.deepEqual(await orderOf(db, 1), [a, c, b]);
-
-  // Mover a la par del final
-  assert.equal(await moveExerciseInDay(db, 1, c, 'down'), true);
-  assert.deepEqual(await orderOf(db, 1), [a, b, c]);
+  assert.equal(await reorderExercisesInDay(db, 1, [c, a]), true);
+  assert.deepEqual((await getDayExercises(db, 1)).map((row) => Number(row.id)), [c, a]);
+  const all = await db.getAllAsync('SELECT exercise_id FROM routine_exercises WHERE routine_id = 1 ORDER BY sort_order;');
+  assert.deepEqual(all.map((r) => Number(r.exercise_id)), [c, b, a]);
 });
 
 test('el orden visible se mantiene al normalizar sort_order viejos', async () => {
@@ -248,7 +275,7 @@ test('el orden visible se mantiene al normalizar sort_order viejos', async () =>
   );
 });
 
-test('mover con sort_order repetidos deja el día numerado 1..n', async () => {
+test('reordenar con sort_order repetidos deja el día numerado 1..n', async () => {
   const db = await freshDb();
   const a = await addExercise(db, 'A');
   const b = await addExercise(db, 'B');
@@ -260,7 +287,7 @@ test('mover con sort_order repetidos deja el día numerado 1..n', async () => {
     );
   }
 
-  await moveExerciseInDay(db, 1, c, 'up');
+  await reorderExercisesInDay(db, 1, [a, c, b]);
 
   const rows = await db.getAllAsync(
     'SELECT exercise_id, sort_order FROM routine_exercises WHERE routine_id = 1 ORDER BY sort_order ASC, id ASC;'
@@ -594,8 +621,8 @@ test('el historial agrupa las últimas 6 sesiones con series y volumen', async (
     ['Press banca', 'Remo con barra']
   );
   assert.deepEqual(latest.exercises[0].sets, [
-    { setNumber: 1, weight: 40, reps: 10 },
-    { setNumber: 2, weight: 42.5, reps: 8 },
+    { setNumber: 1, weight: 40, reps: 10, rir: null },
+    { setNumber: 2, weight: 42.5, reps: 8, rir: null },
   ]);
   assert.equal(latest.exercises[0].volume, 740);
   assert.equal(latest.exercises[1].volume, 660);
@@ -657,53 +684,67 @@ async function seedTrainingData(db) {
   );
 }
 
-test('el día de hoy se resuelve por el código del día de la semana', async () => {
+test('la semana es fija: 7 días de lunes a domingo, sin día extra', async () => {
   const db = createAdapter();
   await db.execAsync(SCHEMA_SQL);
-  await seedTrainingData(db);
 
-  // 2026-11-16 es lunes, 2026-11-17 es martes
-  assert.equal((await getTodayRoutine(db, new Date(2026, 10, 16))).name, 'Lunes');
-  assert.equal(await getTodayRoutine(db, new Date(2026, 10, 17)), null);
-});
+  // Base vacía + un día extra de una versión anterior (sin historial)
+  await db.runAsync("INSERT INTO routines (name, day_code, sort_order) VALUES ('Día Extra', 'EXTRA', 9);");
+  await ensureWeekRoutines(db);
+  await ensureWeekRoutines(db); // idempotente
 
-test('crear, editar y borrar días respeta un día por día de la semana', async () => {
-  const db = createAdapter();
-  await db.execAsync(SCHEMA_SQL);
-  await seedTrainingData(db);
-
-  const created = await createRoutine(db, { name: 'Viernes', dayCode: 'VIE' });
-  assert.equal(created.dayCode, 'VIE');
-
-  await assert.rejects(
-    () => createRoutine(db, { name: 'Otro lunes', dayCode: 'LUN' }),
-    /Ya tenés un día para Lunes/
+  const week = await getRoutines(db);
+  assert.deepEqual(
+    week.map((routine) => routine.day_code),
+    ['LUN', 'MAR', 'MIE', 'JUE', 'VIE', 'SAB', 'DOM']
   );
-
-  const extra1 = await createRoutine(db, { name: 'Extra A', dayCode: 'EXTRA' });
-  const extra2 = await createRoutine(db, { name: 'Extra B', dayCode: 'EXTRA' });
-  assert.equal(extra1.dayCode, 'EXTRA');
-  assert.equal(extra2.dayCode, 'EXTRA2');
-
-  await updateRoutine(db, created.id, { name: 'Viernes pesado', dayCode: 'VIE' });
-  const renamed = await db.getFirstAsync('SELECT name FROM routines WHERE id = ?;', [
-    created.id,
-  ]);
-  assert.equal(renamed.name, 'Viernes pesado');
-
-  await deleteRoutine(db, extra2.id);
+  assert.deepEqual(week.map((routine) => Number(routine.sort_order)), [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(week[0].name, 'Lunes');
+  assert.ok(week[0].warmup.length > 0);
   assert.equal(
-    (await db.getAllAsync("SELECT id FROM routines WHERE day_code = 'EXTRA2';")).length,
+    (await db.getAllAsync("SELECT id FROM routines WHERE day_code = 'EXTRA';")).length,
     0
   );
+  assert.ok(!(await db.getAllAsync('PRAGMA table_info(routines);')).some((c) => c.name === 'is_extra'));
 
-  // Con sesiones registradas no se puede borrar
-  await saveWorkout(db, {
-    routineId: 1,
-    date: '2026-11-16',
-    entries: [{ exerciseId: 1, sets: [{ weight: '50', reps: '8' }] }],
-  });
-  await assert.rejects(() => deleteRoutine(db, 1), /sesiones registradas/);
+  // Un día extra con historial no se pierde, pero queda fuera de la semana
+  await db.runAsync("INSERT INTO routines (name, day_code, sort_order) VALUES ('Día Extra', 'EXTRA', 9);");
+  const extraId = (await db.getFirstAsync("SELECT id FROM routines WHERE day_code = 'EXTRA';")).id;
+  await db.runAsync("INSERT INTO workout_sessions (routine_id, session_date) VALUES (?, '2026-11-01');", [extraId]);
+  await ensureWeekRoutines(db);
+  assert.equal((await getRoutines(db)).length, 7);
+  assert.equal((await db.getAllAsync("SELECT id FROM routines WHERE day_code = 'EXTRA';")).length, 1);
+});
+
+test('un día es rutina activa solo si tiene ejercicios cargados', async () => {
+  const db = createAdapter();
+  await db.execAsync(SCHEMA_SQL);
+  await ensureWeekRoutines(db);
+  const monday = new Date(2026, 10, 16); // lunes
+  const tuesday = new Date(2026, 10, 17); // martes
+
+  // Sin ejercicios no hay rutinas activas ni rutina de hoy
+  assert.equal((await getActiveRoutines(db)).length, 0);
+  assert.equal(await getTodayRoutine(db, monday), null);
+
+  // Se carga un ejercicio directamente en el lunes
+  const press = await addExercise(db, 'Press banca');
+  const lunes = await db.getFirstAsync("SELECT id FROM routines WHERE day_code = 'LUN';");
+  await appendExerciseToDay(db, lunes.id, press);
+
+  assert.deepEqual((await getActiveRoutines(db)).map((r) => r.day_code), ['LUN']);
+  assert.equal((await getTodayRoutine(db, monday)).day_code, 'LUN');
+  assert.equal(await getTodayRoutine(db, tuesday), null); // el martes sigue vacío
+
+  // Si quedan 0 ejercicios, el día deja de ser rutina
+  await db.runAsync('DELETE FROM routine_exercises WHERE routine_id = ?;', [lunes.id]);
+  assert.equal((await getActiveRoutines(db)).length, 0);
+  assert.equal(await getTodayRoutine(db, monday), null);
+
+  // Un ejercicio dado de baja del catálogo tampoco cuenta
+  await appendExerciseToDay(db, lunes.id, press);
+  await db.runAsync('UPDATE exercises SET is_active = 0 WHERE id = ?;', [press]);
+  assert.equal((await getActiveRoutines(db)).length, 0);
 });
 
 test('finalizar el entrenamiento guarda todo y volver a finalizar actualiza', async () => {
@@ -916,8 +957,8 @@ test('borradores del entrenamiento: completar, finalizar y ajustar pesos', () =>
 
   const drafts = buildInitialDrafts(exercises, lastLogs, new Map());
   assert.deepEqual(drafts[1], [
-    { weight: '60', reps: '' },
-    { weight: '57.5', reps: '' },
+    { weight: '60', reps: '', rir: null, done: false },
+    { weight: '57.5', reps: '', rir: null, done: false },
   ]);
   assert.equal(drafts[2].length, 3);
   assert.equal(isWorkoutComplete(exercises, drafts), false);
@@ -929,21 +970,25 @@ test('borradores del entrenamiento: completar, finalizar y ajustar pesos', () =>
   drafts[2] = drafts[2].map((set) => ({ ...set, reps: '10' }));
   assert.equal(isWorkoutComplete(exercises, drafts), true);
 
-  // Quitar una serie sin completar deja el ejercicio completo
-  const partial = { ...drafts, 2: [...drafts[2].slice(0, 2), { weight: '', reps: '' }] };
+  // Una serie sin repeticiones deja el ejercicio incompleto
+  const partial = { ...drafts, 2: [...drafts[2].slice(0, 2), { weight: '', reps: '', rir: null, done: false }] };
   assert.equal(isWorkoutComplete(exercises, partial), false);
-  assert.equal(isWorkoutComplete(exercises, { ...partial, 2: removeLastSet(partial[2]) }), true);
-  assert.equal(addSet(drafts[1]).length, 3);
-  assert.equal(removeLastSet([{ weight: '1', reps: '1' }]).length, 1);
+
+  // La cantidad de series se acomoda a la del ejercicio (se edita en la rutina)
+  const fresh3 = buildInitialDrafts([{ id: 1, default_sets: 3 }], new Map(), new Map())[1];
+  assert.equal(fitSetsToCount(drafts[1], fresh3).length, 3);
+  assert.equal(fitSetsToCount(drafts[1], fresh3)[0].reps, '8'); // conserva lo cargado
+  assert.equal(fitSetsToCount(drafts[2], drafts[1]).length, 2);
 
   const entries = buildWorkoutEntries(exercises, drafts);
   assert.equal(entries[0].exerciseId, 1);
   assert.equal(entries[1].sets.length, 3);
 
   // Si ya hay una sesión guardada hoy, se muestran esas series
-  const saved = new Map([[1, [{ setNumber: 1, weight: 65, reps: 9 }]]]);
+  const saved = new Map([[1, [{ setNumber: 1, weight: 65, reps: 9, rir: 2 }, { setNumber: 2, weight: 65, reps: 8, rir: null }]]]);
   assert.deepEqual(buildInitialDrafts(exercises, lastLogs, saved)[1], [
-    { weight: '65', reps: '9' },
+    { weight: '65', reps: '9', rir: 2, done: true },
+    { weight: '65', reps: '8', rir: null, done: true },
   ]);
 
   assert.equal(adjustWeight('60', 2.5, 'up'), '62.5');
@@ -981,13 +1026,13 @@ test('peso inicial: se guarda en el catálogo y se precarga al entrenar', async 
   const exercises = await getDayExercises(db, 1);
   let drafts = buildInitialDrafts(exercises, new Map(), new Map());
   assert.deepEqual(drafts[press], [
-    { weight: '42.5', reps: '' },
-    { weight: '42.5', reps: '' },
+    { weight: '42.5', reps: '', rir: null, done: false },
+    { weight: '42.5', reps: '', rir: null, done: false },
   ]);
   // Sin peso inicial queda vacío, como antes
   assert.deepEqual(drafts[remo], [
-    { weight: '', reps: '' },
-    { weight: '', reps: '' },
+    { weight: '', reps: '', rir: null, done: false },
+    { weight: '', reps: '', rir: null, done: false },
   ]);
 
   // Es editable libremente en la rutina del día
@@ -1026,50 +1071,53 @@ test('pantalla principal: solo el primer ejercicio arranca abierto', () => {
   assert.equal(buildInitialCollapsed([]).size, 0);
 });
 
-test('RIR: se guarda por ejercicio, es opcional y se restaura al volver', async () => {
+test('RIR por serie: cada serie guarda el suyo, es opcional y se restaura', async () => {
   const db = createAdapter();
   await db.execAsync(SCHEMA_SQL);
   await seedTrainingData(db);
 
   const exercises = [{ id: 1 }, { id: 2 }];
   const drafts = {
-    1: [{ weight: '60', reps: '8' }, { weight: '60', reps: '7' }],
-    2: [{ weight: '80', reps: '10' }],
+    1: [
+      { weight: '60', reps: '8', rir: 3, done: true },
+      { weight: '60', reps: '7', rir: 1, done: true },
+      { weight: '60', reps: '6', rir: null, done: true },
+    ],
+    2: [{ weight: '80', reps: '10', rir: null, done: false }],
   };
 
-  // Sin RIR en ningún ejercicio: se guarda igual (no es obligatorio)
-  let entries = buildWorkoutEntries(exercises, drafts, {});
-  assert.equal(entries[0].rir, null);
+  // Cada serie lleva su RIR; sin RIR queda null (no es obligatorio)
+  let entries = buildWorkoutEntries(exercises, drafts);
+  assert.deepEqual(entries[0].sets.map((set) => set.rir), [3, 1, null]);
   await saveWorkout(db, { routineId: 1, date: '2026-11-16', entries });
-  let rows = await db.getAllAsync('SELECT rir FROM set_logs;');
-  assert.ok(rows.every((row) => row.rir === null));
-
-  // RIR 2 en el ejercicio 1 y sin RIR en el 2: se repite en todas las series del 1
-  entries = buildWorkoutEntries(exercises, drafts, { 1: 2, 2: null });
-  await saveWorkout(db, { routineId: 1, date: '2026-11-16', entries });
-  rows = await db.getAllAsync('SELECT exercise_id, rir FROM set_logs ORDER BY id;');
+  const rows = await db.getAllAsync('SELECT exercise_id, set_number, rir FROM set_logs ORDER BY exercise_id, set_number;');
   assert.deepEqual(
-    rows.map((row) => [Number(row.exercise_id), row.rir === null ? null : Number(row.rir)]).sort(),
-    [[1, 2], [1, 2], [2, null]]
+    rows.map((row) => [Number(row.exercise_id), Number(row.set_number), row.rir === null ? null : Number(row.rir)]),
+    [[1, 1, 3], [1, 2, 1], [1, 3, null], [2, 1, null]]
   );
 
-  // Al volver a la pantalla se restaura la selección guardada hoy
+  // Al volver, las series guardadas vuelven con su RIR y confirmadas
   const data = await getWorkoutData(db, 1, '2026-11-16');
-  assert.deepEqual(buildInitialRir(exercises, data.savedLogs), { 1: 2, 2: null });
-  assert.deepEqual(buildInitialRir(exercises, new Map()), { 1: null, 2: null });
+  const restored = buildInitialDrafts(
+    [{ id: 1, default_sets: 3 }, { id: 2, default_sets: 1 }],
+    data.lastLogs,
+    data.savedLogs
+  );
+  assert.deepEqual(restored[1].map((set) => [set.rir, set.done]), [[3, true], [1, true], [null, true]]);
 
-  // Corregir y volver a finalizar actualiza el RIR (también se puede quitar)
-  entries = buildWorkoutEntries(exercises, drafts, { 1: 3, 2: 1 });
-  await saveWorkout(db, { routineId: 1, date: '2026-11-16', entries });
+  // Corregir y finalizar de nuevo actualiza cada RIR (también se puede quitar)
+  const edited = { ...drafts, 1: drafts[1].map((set, index) => ({ ...set, rir: index === 0 ? null : 2 })) };
+  await saveWorkout(db, { routineId: 1, date: '2026-11-16', entries: buildWorkoutEntries(exercises, edited) });
   const updated = await getWorkoutData(db, 1, '2026-11-16');
-  assert.deepEqual(buildInitialRir(exercises, updated.savedLogs), { 1: 3, 2: 1 });
+  assert.deepEqual(updated.savedLogs.get(1).map((set) => set.rir), [null, 2, 2]);
+
+  // Formato anterior: un RIR general del ejercicio se aplica a las series sin RIR propio
   await saveWorkout(db, {
     routineId: 1,
-    date: '2026-11-16',
-    entries: buildWorkoutEntries(exercises, drafts, { 1: null, 2: 1 }),
+    date: '2026-11-17',
+    entries: [{ exerciseId: 1, rir: 2, sets: [{ weight: '60', reps: '8' }] }],
   });
-  const cleared = await getWorkoutData(db, 1, '2026-11-16');
-  assert.deepEqual(buildInitialRir(exercises, cleared.savedLogs), { 1: null, 2: 1 });
+  assert.equal((await db.getFirstAsync("SELECT rir FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id WHERE ws.session_date = '2026-11-17';")).rir, 2);
 
   // Solo se admiten 1, 2 o 3
   for (const invalid of [0, 4, 1.5, 'x']) {
@@ -1077,15 +1125,22 @@ test('RIR: se guarda por ejercicio, es opcional y se restaura al volver', async 
       () =>
         saveWorkout(db, {
           routineId: 1,
-          date: '2026-11-17',
-          entries: buildWorkoutEntries(exercises, drafts, { 1: invalid }),
+          date: '2026-11-18',
+          entries: [{ exerciseId: 1, sets: [{ weight: '60', reps: '8', rir: invalid }] }],
         }),
       /RIR/
     );
   }
-  assert.throws(
-    () => db.raw.prepare('UPDATE set_logs SET rir = 5;').run(),
-    /CHECK/
+  assert.throws(() => db.raw.prepare('UPDATE set_logs SET rir = 5;').run(), /CHECK/);
+
+  // La referencia de la última sesión muestra el RIR de cada serie
+  assert.equal(
+    describeLastSets([{ weight: 60, reps: 8, rir: 3 }, { weight: 60, reps: 7, rir: 1 }]),
+    '60 kg × 8 (RIR 3) · 7 (RIR 1)'
+  );
+  assert.equal(
+    describeLastSets([{ weight: 60, reps: 8, rir: 2 }, { weight: 60, reps: 7, rir: 2 }]),
+    '60 kg × 8 · 7 · RIR 2'
   );
 });
 
@@ -1117,7 +1172,7 @@ test('última sesión previa: excluye la de hoy e incluye fecha y RIR', async ()
   await saveWorkout(db, {
     routineId: 1,
     date: '2026-11-02',
-    entries: [{ exerciseId: 1, rir: 2, sets: [{ weight: '60', reps: '8' }, { weight: '60', reps: '7' }] }],
+    entries: [{ exerciseId: 1, sets: [{ weight: '60', reps: '8', rir: 2 }, { weight: '60', reps: '7', rir: 2 }] }],
   });
   await saveWorkout(db, {
     routineId: 1,
@@ -1142,6 +1197,7 @@ test('respaldo: exporta, restaura y deja la base intacta si la copia falla', asy
   const src = createAdapter();
   await src.execAsync(SCHEMA_SQL);
   await seedTrainingData(src);
+  await ensureWeekRoutines(src); // la semana completa (la restauración también la completa)
   await saveWorkout(src, {
     routineId: 1,
     date: '2026-11-02',
@@ -1270,7 +1326,7 @@ test('progreso: mensajes sin subida de carga', () => {
   assert.match(better.title, /mismo peso/);
 });
 
-test('historial: incluye el RIR de cada ejercicio', async () => {
+test('historial: incluye el RIR de cada serie', async () => {
   const db = createAdapter();
   await db.execAsync(SCHEMA_SQL);
   await seedTrainingData(db);
@@ -1278,14 +1334,24 @@ test('historial: incluye el RIR de cada ejercicio', async () => {
     routineId: 1,
     date: '2026-11-20',
     entries: [
-      { exerciseId: 1, rir: 2, sets: [{ weight: '60', reps: '8' }] },
+      { exerciseId: 1, sets: [{ weight: '60', reps: '8', rir: 3 }, { weight: '60', reps: '7', rir: 1 }, { weight: '60', reps: '6' }] },
       { exerciseId: 2, sets: [{ weight: '80', reps: '8' }] },
     ],
   });
   const [session] = await getRecentSessions(db, { limit: 5 });
-  const byId = Object.fromEntries(session.exercises.map((e) => [e.id, e.rir]));
-  assert.equal(byId[1], 2);
-  assert.equal(byId[2], null);
+  const byId = Object.fromEntries(session.exercises.map((e) => [e.id, e.sets.map((set) => set.rir)]));
+  assert.deepEqual(byId[1], [3, 1, null]);
+  assert.deepEqual(byId[2], [null]);
+});
+
+test('formato del cronómetro de descanso', () => {
+  assert.equal(formatClock(90), '1:30');
+  assert.equal(formatClock(5), '0:05');
+  assert.equal(formatClock(0.2), '0:01'); // redondea hacia arriba mientras queda algo
+  assert.equal(formatClock(-3), '0:00');
+  assert.equal(formatRestDuration(30), '30 s');
+  assert.equal(formatRestDuration(90), '1:30');
+  assert.equal(formatRestDuration(120), '2 min');
 });
 
 test('borrador: se guarda, se recupera tras reabrir y se limpia al finalizar', async () => {
@@ -1295,7 +1361,7 @@ test('borrador: se guarda, se recupera tras reabrir y se limpia al finalizar', a
 
   const exercises = [{ id: 1 }, { id: 2 }];
   const initial = buildInitialDrafts(
-    [{ id: 1, default_sets: 2 }, { id: 2, default_sets: 2 }],
+    [{ id: 1, default_sets: 3 }, { id: 2, default_sets: 2 }],
     new Map(),
     new Map()
   );
@@ -1306,25 +1372,36 @@ test('borrador: se guarda, se recupera tras reabrir y se limpia al finalizar', a
   // La persona carga datos: se guardan
   const edited = {
     ...initial,
-    1: [{ weight: '60', reps: '8' }, { weight: '60', reps: '7' }, { weight: '55', reps: '' }],
+    1: [
+      { weight: '60', reps: '8', rir: 2, done: true },
+      { weight: '60', reps: '7', rir: null, done: true },
+      { weight: '55', reps: '', rir: 1, done: false },
+    ],
   };
-  const payload = buildDraftPayload(exercises, edited, { 1: 2, 2: null });
+  const payload = buildDraftPayload(exercises, edited);
   await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-24', payload });
   await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-24', payload }); // actualiza, no duplica
   assert.equal((await db.getAllAsync('SELECT * FROM workout_drafts;')).length, 1);
 
   // "Reabrir la app": se lee de la base y se aplica sobre lo inicial
   const draft = await getWorkoutDraft(db, 1, '2026-11-24');
-  const applied = applyDraftPayload(exercises, initial, { 1: null, 2: null }, draft);
+  const applied = applyDraftPayload(exercises, initial, draft);
   assert.equal(applied.restored, true);
-  assert.deepEqual(applied.drafts[1], edited[1]);
+  assert.deepEqual(applied.drafts[1], edited[1]); // pesos, reps, RIR y series confirmadas
   assert.deepEqual(applied.drafts[2], initial[2]);
-  assert.equal(applied.rirByExercise[1], 2);
-  assert.equal(applied.rirByExercise[2], null);
+
+  // Si ahora el ejercicio tiene menos series, se acomoda a la cantidad actual
+  assert.equal(
+    applyDraftPayload(exercises, { ...initial, 1: initial[1].slice(0, 2) }, draft).drafts[1].length,
+    2
+  );
+  // Borrador del formato anterior (RIR general del ejercicio)
+  const legacy = { exercises: { 1: { rir: 2, sets: [{ weight: '60', reps: '8' }] } } };
+  assert.equal(applyDraftPayload([{ id: 1 }], { 1: [{ weight: '', reps: '', rir: null, done: false }] }, legacy).drafts[1][0].rir, 2);
 
   // Un ejercicio que ya no está en la rutina se ignora
   assert.deepEqual(
-    applyDraftPayload([{ id: 2 }], initial, {}, draft).drafts[2],
+    applyDraftPayload([{ id: 2 }], initial, draft).drafts[2],
     initial[2]
   );
   // Borrador dañado o de otro día: no rompe
@@ -1337,7 +1414,7 @@ test('borrador: se guarda, se recupera tras reabrir y se limpia al finalizar', a
   await saveWorkout(db, {
     routineId: 1,
     date: '2026-11-24',
-    entries: buildWorkoutEntries(exercises, edited, { 1: 2 }),
+    entries: buildWorkoutEntries(exercises, edited),
   });
   assert.equal(await getWorkoutDraft(db, 1, '2026-11-24'), null);
   assert.equal((await db.getAllAsync('SELECT * FROM workout_drafts;')).length, 0);
@@ -1357,6 +1434,115 @@ test('borrador: se guarda, se recupera tras reabrir y se limpia al finalizar', a
   await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-24', payload });
   await db.runAsync('DELETE FROM routines WHERE id = 1;');
   assert.equal((await db.getAllAsync('SELECT * FROM workout_drafts;')).length, 0);
+});
+
+test('borradores pendientes: caducan a los 7 días y avisan si son de un día anterior', async () => {
+  const db = createAdapter();
+  await db.execAsync(SCHEMA_SQL);
+  await seedTrainingData(db);
+  const withReps = buildDraftPayload([{ id: 1 }], { 1: [{ weight: '60', reps: '8', rir: null, done: true }] });
+  const withoutReps = buildDraftPayload([{ id: 1 }], { 1: [{ weight: '60', reps: '', rir: null, done: false }] });
+  const today = new Date(2026, 10, 25); // miércoles 25/11
+
+  // Vigencia: 7 días o más caducan (lunes 16 caduca recién el lunes 23 en adelante)
+  assert.equal(getOldestValidDraftDate(today), '2026-11-19');
+
+  await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-18', payload: withReps }); // 7 días
+  await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-19', payload: withReps }); // 6 días: vale
+  await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-23', payload: withReps }); // lunes: vale
+  await saveWorkoutDraft(db, { routineId: 2, date: '2026-11-24', payload: withoutReps }); // sin series cargadas
+  await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-25', payload: withReps }); // hoy: no es pendiente
+
+  const pending = await getPendingPastDrafts(db, today);
+  assert.deepEqual(
+    pending.map((draft) => draft.sessionDate),
+    ['2026-11-23', '2026-11-19']
+  );
+  assert.equal(pending[0].routineName, 'Lunes');
+  assert.equal(pending[0].filledSets, 1);
+
+  // El caducado y el vacío se borraron; el de hoy se conserva
+  assert.deepEqual(
+    (await db.getAllAsync('SELECT session_date FROM workout_drafts ORDER BY session_date;')).map((r) => r.session_date),
+    ['2026-11-19', '2026-11-23', '2026-11-25']
+  );
+
+  // Mientras no se resuelva, el aviso vuelve (el borrador queda intacto)
+  assert.equal((await getPendingPastDrafts(db, today)).length, 2);
+
+  // Descartar el más reciente deja el siguiente pendiente
+  await clearWorkoutDraft(db, 1, '2026-11-23');
+  assert.deepEqual((await getPendingPastDrafts(db, today)).map((d) => d.sessionDate), ['2026-11-19']);
+
+  // "Cargar ahora": el borrador se aplica y al finalizar la sesión se limpia
+  const draft = await getWorkoutDraft(db, 1, '2026-11-19');
+  const applied = applyDraftPayload([{ id: 1 }], { 1: [{ weight: '', reps: '', rir: null, done: false }] }, draft);
+  assert.deepEqual(applied.drafts[1], [{ weight: '60', reps: '8', rir: null, done: true }]);
+  await saveWorkout(db, {
+    routineId: 1,
+    date: '2026-11-19',
+    entries: buildWorkoutEntries([{ id: 1 }], applied.drafts),
+  });
+  assert.equal((await getPendingPastDrafts(db, today)).length, 0);
+  assert.equal(await getWorkoutDraft(db, 1, '2026-11-19'), null);
+
+  // Una semana después ya caducó cualquier borrador viejo
+  await saveWorkoutDraft(db, { routineId: 1, date: '2026-11-25', payload: withReps });
+  await deleteExpiredDrafts(db, new Date(2026, 11, 2)); // 7 días después
+  assert.equal(await getWorkoutDraft(db, 1, '2026-11-25'), null);
+
+  // Un borrador de una rutina que ya no tiene ejercicios se descarta solo
+  await saveWorkoutDraft(db, { routineId: 2, date: '2026-11-24', payload: withReps });
+  await db.runAsync('DELETE FROM routine_exercises WHERE routine_id = 2;');
+  assert.equal((await getPendingPastDrafts(db, today)).length, 0);
+});
+
+test('cronómetro de descanso: ajustes por defecto, límites y persistencia', async () => {
+  const db = createAdapter();
+  await db.execAsync(SCHEMA_SQL);
+  await db.runAsync("INSERT INTO app_settings (id, theme, progression_weeks) VALUES (1, 'dark', 2);");
+
+  // Valores por defecto: activado, 90 s y solo vibración
+  assert.deepEqual(await getRestSettings(db), DEFAULT_REST_SETTINGS);
+  assert.deepEqual(DEFAULT_REST_SETTINGS, { enabled: true, seconds: 90, sound: false });
+
+  // Cada cambio se guarda sin pisar lo demás
+  assert.deepEqual(await saveRestSettings(db, { seconds: 120 }), { enabled: true, seconds: 120, sound: false });
+  assert.deepEqual(await saveRestSettings(db, { enabled: false }), { enabled: false, seconds: 120, sound: false });
+  assert.deepEqual(await saveRestSettings(db, { sound: true, enabled: true }), { enabled: true, seconds: 120, sound: true });
+  assert.deepEqual(await getRestSettings(db), { enabled: true, seconds: 120, sound: true });
+
+  // La duración queda entre 15 s y 10 min
+  assert.equal(normalizeRestSeconds(5), 15);
+  assert.equal(normalizeRestSeconds(9999), 600);
+  assert.equal(normalizeRestSeconds('75'), 75);
+  assert.equal(normalizeRestSeconds('abc'), 90);
+  assert.equal((await saveRestSettings(db, { seconds: 1000 })).seconds, 600);
+  assert.throws(() => db.raw.prepare('UPDATE app_settings SET rest_seconds = 5;').run(), /CHECK/);
+});
+
+test('migración: una base anterior suma los ajustes del cronómetro sin perder datos', async () => {
+  const db = createAdapter();
+  await db.execAsync(`
+    CREATE TABLE app_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      theme TEXT NOT NULL DEFAULT 'dark',
+      progression_weeks INTEGER NOT NULL DEFAULT 2 CHECK (progression_weeks IN (1, 2))
+    );
+    INSERT INTO app_settings (id, theme, progression_weeks) VALUES (1, 'light', 1);
+  `);
+
+  await addMissingColumns(db);
+  await addMissingColumns(db); // idempotente
+
+  const row = await db.getFirstAsync('SELECT * FROM app_settings WHERE id = 1;');
+  assert.equal(row.theme, 'light');
+  assert.equal(Number(row.progression_weeks), 1);
+  assert.deepEqual(await getRestSettings(db), DEFAULT_REST_SETTINGS);
+  assert.deepEqual(
+    (await db.getAllAsync('PRAGMA table_info(app_settings);')).map((c) => c.name),
+    ['id', 'theme', 'progression_weeks', 'rest_timer_enabled', 'rest_seconds', 'rest_sound_enabled']
+  );
 });
 
 async function main() {

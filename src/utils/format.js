@@ -160,3 +160,19 @@ export function formatNumber(value) {
 export function formatVolume(value) {
   return `${formatNumber(value)} kg`;
 }
+
+/** Segundos -> reloj: 90 -> "1:30", 5 -> "0:05". */
+export function formatClock(totalSeconds) {
+  const safe = Math.max(0, Math.ceil(Number(totalSeconds) || 0));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Duración para ajustes: 30 -> "30 s", 90 -> "1:30", 120 -> "2 min". */
+export function formatRestDuration(totalSeconds) {
+  const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return formatClock(seconds);
+}

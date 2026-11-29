@@ -31,7 +31,7 @@ function normalizeOptions(options) {
  * {
  *   id, routineId, routineName, date, notes,
  *   setCount, volume,
- *   exercises: [{ id, name, volume, rir, sets: [{ setNumber, weight, reps }] }]
+ *   exercises: [{ id, name, volume, sets: [{ setNumber, weight, reps, rir }] }]
  * }
  *
  * Opciones: { limit, offset, exerciseId }.
@@ -114,7 +114,6 @@ export async function getRecentSessions(db, options = {}) {
         id: exerciseIdRow,
         name: row.exercise_name,
         volume: 0,
-        rir: null,
         sets: [],
       };
       session.exercises.push(exercise);
@@ -128,10 +127,8 @@ export async function getRecentSessions(db, options = {}) {
       setNumber: Number(row.set_number),
       weight,
       reps,
+      rir: row.rir == null ? null : Number(row.rir),
     });
-    if (exercise.rir === null && row.rir != null) {
-      exercise.rir = Number(row.rir);
-    }
     exercise.volume += setVolume;
     session.volume += setVolume;
     session.setCount += 1;

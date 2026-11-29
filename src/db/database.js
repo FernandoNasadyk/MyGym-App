@@ -1,63 +1,15 @@
 import * as SQLite from 'expo-sqlite';
 import { SCHEMA_SQL } from './schema';
 import { normalizeAllDayOrders } from './day-exercises';
+import { ensureWeekRoutines } from './routines';
+import { addMissingColumns } from './migrations';
 
 let dbInstance = null;
 let dbPromise = null;
 
 async function seedDefaults(db) {
-  const defaultRoutines = [
-    {
-      name: 'Lunes',
-      day_code: 'LUN',
-      is_extra: 0,
-      sort_order: 1,
-      warmup:
-        'Movilidad rápida de hombros → 8 a 10 flexiones suaves → Serie liviana de press banca (10-12 repeticiones) → Serie intermedia de press banca (1-6 repeticiones)',
-    },
-    {
-      name: 'Miércoles',
-      day_code: 'MIE',
-      is_extra: 0,
-      sort_order: 2,
-      warmup:
-        'Movilidad articular general → Calentamiento específico del bloque principal',
-    },
-    {
-      name: 'Viernes',
-      day_code: 'VIE',
-      is_extra: 0,
-      sort_order: 3,
-      warmup:
-        'Movilidad dinámica → Aproximaciones progresivas antes de las series efectivas',
-    },
-    {
-      name: 'Día Extra',
-      day_code: 'EXTRA',
-      is_extra: 1,
-      sort_order: 4,
-      warmup: 'Movilidad rápida + 1 o 2 series de aproximación livianas',
-    },
-  ];
-
-  for (const r of defaultRoutines) {
-    const existing = await db.getFirstAsync(
-      'SELECT id, warmup FROM routines WHERE day_code = ? OR name = ?;',
-      [r.day_code, r.name]
-    );
-    if (!existing) {
-      await db.runAsync(
-        `INSERT INTO routines (name, day_code, is_extra, sort_order, warmup)
-         VALUES (?, ?, ?, ?, ?);`,
-        [r.name, r.day_code, r.is_extra, r.sort_order, r.warmup]
-      );
-    } else if (!existing.warmup && r.warmup) {
-      await db.runAsync(
-        'UPDATE routines SET warmup = ? WHERE id = ?;',
-        [r.warmup, existing.id]
-      );
-    }
-  }
+  // Semana fija de lunes a domingo
+  await ensureWeekRoutines(db);
 
   const settings = await db.getFirstAsync(
     'SELECT id FROM app_settings WHERE id = 1;'
@@ -95,6 +47,9 @@ async function initializeDatabase() {
   `);
 
   await db.execAsync(SCHEMA_SQL);
+
+  // Columnas nuevas en bases que ya existían
+  await addMissingColumns(db);
 
   await seedDefaults(db);
 

@@ -16,7 +16,7 @@ function parseWeight(value) {
 }
 
 /**
- * RIR de un ejercicio: vacío/null = no se usó RIR; si se usó, tiene que ser
+ * RIR de una serie: vacío/null = no se usó RIR; si se usó, tiene que ser
  * 1, 2 o 3.
  */
 function normalizeRir(value) {
@@ -63,14 +63,19 @@ export function normalizeWorkoutEntries(entries) {
         throw new Error('El peso tiene que ser un número entre 0 y 1000 kg.');
       }
 
+      // RIR de esta serie (null = sin RIR). Si la serie no lo trae, se usa el
+      // RIR general del ejercicio (formato anterior).
+      const rir = normalizeRir(raw?.rir !== undefined ? raw.rir : entry?.rir);
+
       sets.push({
         weight: Math.round(weight * 100) / 100,
         reps,
+        rir,
       });
     }
 
     if (sets.length > 0) {
-      normalized.push({ exerciseId, sets, rir: normalizeRir(entry?.rir) });
+      normalized.push({ exerciseId, sets });
     }
   }
 
@@ -378,7 +383,7 @@ export async function saveWorkout(
             index + 1,
             set.weight,
             set.reps,
-            entry.rir,
+            set.rir,
             now,
           ]
         );

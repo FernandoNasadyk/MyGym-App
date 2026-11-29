@@ -223,43 +223,53 @@ export async function removeExerciseFromDay(db, routineId, exerciseId) {
 }
 
 /**
- * Mueve un ejercicio una posición arriba ('up') o abajo ('down').
- * Devuelve true si el orden cambió.
+ * Guarda un nuevo orden de los ejercicios de un día (por ejemplo, después de
+ * arrastrar uno a otra posición). Recibe los ids de ejercicio visibles en el
+ * orden deseado. Los ejercicios dados de baja del catálogo que sigan
+ * asignados conservan su lugar. Devuelve true si el orden cambió.
  */
-export async function moveExerciseInDay(
-  db,
-  routineId,
-  exerciseId,
-  direction
-) {
-  if (direction !== 'up' && direction !== 'down') {
-    throw new Error(`Dirección inválida: ${direction}`);
-  }
+export async function reorderExercisesInDay(db, routineId, orderedExerciseIds) {
+  const wanted = (orderedExerciseIds || []).map((id) => Number(id));
 
   const rows = await db.getAllAsync(
-    `SELECT id, exercise_id
-     FROM routine_exercises
-     WHERE routine_id = ?
-     ORDER BY sort_order ASC, id ASC;`,
+    `SELECT re.id, re.exercise_id, e.is_active
+     FROM routine_exercises re
+     INNER JOIN exercises e ON e.id = re.exercise_id
+     WHERE re.routine_id = ?
+     ORDER BY re.sort_order ASC, re.id ASC;`,
     [routineId]
   );
 
-  const index = rows.findIndex(
-    (row) => Number(row.exercise_id) === Number(exerciseId)
+  const visible = rows.filter((row) => Number(row.is_active) === 1);
+  const visibleIds = visible.map((row) => Number(row.exercise_id));
+
+  const sameSet =
+    wanted.length === visibleIds.length &&
+    new Set(wanted).size === wanted.length &&
+    wanted.every((id) => visibleIds.includes(id));
+  if (!sameSet) {
+    throw new Error(
+      'El orden recibido no coincide con los ejercicios de este día.'
+    );
+  }
+
+  if (wanted.every((id, index) => id === visibleIds[index])) return false;
+
+  // Los lugares que ocupaban los ejercicios visibles se llenan en el nuevo
+  // orden; los demás (dados de baja) no se mueven.
+  const rowByExercise = new Map(
+    visible.map((row) => [Number(row.exercise_id), row])
   );
-  if (index < 0) return false;
-
-  const target = direction === 'up' ? index - 1 : index + 1;
-  if (target < 0 || target >= rows.length) return false;
-
-  const reordered = rows.slice();
-  [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+  let cursor = 0;
+  const finalRows = rows.map((row) =>
+    Number(row.is_active) === 1 ? rowByExercise.get(wanted[cursor++]) : row
+  );
 
   await db.withTransactionAsync(async () => {
-    for (let position = 0; position < reordered.length; position += 1) {
+    for (let position = 0; position < finalRows.length; position += 1) {
       await db.runAsync(
         'UPDATE routine_exercises SET sort_order = ? WHERE id = ?;',
-        [position + 1, reordered[position].id]
+        [position + 1, finalRows[position].id]
       );
     }
   });
