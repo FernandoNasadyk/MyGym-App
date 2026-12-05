@@ -18,7 +18,9 @@ import { WEIGHT_STEP } from '../src/constants/training.js';
 import { addMissingColumns } from '../src/db/migrations.js';
 import {
   DEFAULT_REST_SETTINGS,
+  getNotificationPrompted,
   getRestSettings,
+  markNotificationPrompted,
   normalizeRestSeconds,
   saveRestSettings,
 } from '../src/db/settings.js';
@@ -1519,6 +1521,13 @@ test('cronómetro de descanso: ajustes por defecto, límites y persistencia', as
   assert.equal(normalizeRestSeconds('abc'), 90);
   assert.equal((await saveRestSettings(db, { seconds: 1000 })).seconds, 600);
   assert.throws(() => db.raw.prepare('UPDATE app_settings SET rest_seconds = 5;').run(), /CHECK/);
+
+  // El diálogo de notificaciones se registra una sola vez
+  assert.equal(await getNotificationPrompted(db), false);
+  await markNotificationPrompted(db);
+  await markNotificationPrompted(db);
+  assert.equal(await getNotificationPrompted(db), true);
+  assert.throws(() => db.raw.prepare('UPDATE app_settings SET notification_prompted = 2;').run(), /CHECK/);
 });
 
 test('migración: una base anterior suma los ajustes del cronómetro sin perder datos', async () => {
@@ -1539,9 +1548,10 @@ test('migración: una base anterior suma los ajustes del cronómetro sin perder 
   assert.equal(row.theme, 'light');
   assert.equal(Number(row.progression_weeks), 1);
   assert.deepEqual(await getRestSettings(db), DEFAULT_REST_SETTINGS);
+  assert.equal(await getNotificationPrompted(db), false);
   assert.deepEqual(
     (await db.getAllAsync('PRAGMA table_info(app_settings);')).map((c) => c.name),
-    ['id', 'theme', 'progression_weeks', 'rest_timer_enabled', 'rest_seconds', 'rest_sound_enabled']
+    ['id', 'theme', 'progression_weeks', 'rest_timer_enabled', 'rest_seconds', 'rest_sound_enabled', 'notification_prompted']
   );
 });
 

@@ -115,3 +115,14 @@ npx tsc --noEmit    # typecheck (también revisa la sintaxis de los .jsx)
 
 La barra lateral vive en el layout raíz (`src/components/app-shell.jsx`): el botón ☰ está en todas las pantallas y
 la sección actual aparece resaltada, así que se puede ir de una pantalla a otra sin volver al inicio.
+
+## Actualizaciones OTA (expo-updates)
+
+- `app.json`: `updates.url` del proyecto EAS, `runtimeVersion` con política `fingerprint` (cambia sola cuando cambia
+  código nativo, así una actualización nunca llega a un APK incompatible) y descarga en segundo plano sin bloquear
+  el arranque (`checkAutomatically: ON_LOAD`, `fallbackToCacheTimeout: 0`).
+- `eas.json`: canales `development`, `preview` y `production` (cada build recibe solo las actualizaciones de su canal).
+- En la app: al volver a primer plano se busca una actualización (máx. cada 30 min) y, cuando hay una descargada, el
+  menú lateral muestra "Actualización lista → Reiniciar".
+- Flujo: cambio nativo (dependencias, plugins, permisos) → `eas build -p android --profile preview`; cambio solo de
+  JavaScript/estilos/assets → `eas update --channel preview --message "..."`.

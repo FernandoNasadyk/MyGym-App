@@ -58,3 +58,17 @@ export async function saveRestSettings(db, patch = {}) {
   );
   return next;
 }
+
+/** ¿Ya se mostró alguna vez el diálogo del sistema de notificaciones? */
+export async function getNotificationPrompted(db) {
+  const row = await db.getFirstAsync(
+    'SELECT notification_prompted FROM app_settings WHERE id = 1;'
+  );
+  return Number(row?.notification_prompted) === 1;
+}
+
+export async function markNotificationPrompted(db) {
+  await db.runAsync(
+    'UPDATE app_settings SET notification_prompted = 1 WHERE id = 1;'
+  );
+}

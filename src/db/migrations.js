@@ -19,6 +19,10 @@ const APP_SETTINGS_COLUMNS = [
     name: 'rest_sound_enabled',
     sql: 'rest_sound_enabled INTEGER NOT NULL DEFAULT 0 CHECK (rest_sound_enabled IN (0, 1))',
   },
+  {
+    name: 'notification_prompted',
+    sql: 'notification_prompted INTEGER NOT NULL DEFAULT 0 CHECK (notification_prompted IN (0, 1))',
+  },
 ];
 
 export async function addMissingColumns(db) {

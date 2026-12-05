@@ -6,8 +6,10 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
+  Pressable,
   Switch,
 } from 'react-native';
+import Constants from 'expo-constants';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { radius, spacing } from '../constants/app-theme';
 import {
@@ -22,16 +24,23 @@ import { useAppTheme, useStyles } from './theme-provider';
 function NavRow({ glyph, title, subtitle, onPress, active = false }) {
   const { styles } = useStyles(createStyles);
   return (
-    <TouchableOpacity
-      style={[styles.navRow, active && styles.navRowActive]}
+    <Pressable
+      style={({ pressed }) => [
+        styles.navRow,
+        active && styles.navRowActive,
+        pressed && !active && styles.navRowPressed,
+      ]}
       onPress={onPress}
-      activeOpacity={0.8}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       accessibilityLabel={title}
     >
+      {active ? <View style={styles.navAccent} /> : null}
+
       <View style={[styles.navIcon, active && styles.navIconActive]}>
-        <Text style={styles.navIconText}>{glyph}</Text>
+        <Text style={[styles.navIconText, active && styles.navIconTextActive]}>
+          {glyph}
+        </Text>
       </View>
 
       <View style={styles.navText}>
@@ -41,15 +50,17 @@ function NavRow({ glyph, title, subtitle, onPress, active = false }) {
         {subtitle ? <Text style={styles.navSubtitle}>{subtitle}</Text> : null}
       </View>
 
-      <Text style={styles.navChevron}>›</Text>
-    </TouchableOpacity>
+      <Text style={[styles.navChevron, active && styles.navChevronActive]}>
+        ›
+      </Text>
+    </Pressable>
   );
 }
 
 /**
  * Panel lateral (disponible en todas las pantallas): navegación entre
- * secciones con la actual resaltada, preferencia de progresión, cronómetro de
- * descanso, tema (claro/oscuro) y respaldo de datos.
+ * secciones con la actual resaltada, aviso de actualización lista, preferencia
+ * de progresión, cronómetro de descanso, tema (claro/oscuro) y respaldo de datos.
  */
 export default function SettingsDrawer({
   visible,
@@ -63,16 +74,15 @@ export default function SettingsDrawer({
   onNavigate,
   restSettings,
   onChangeRestSettings,
-  notifications,
-  onRequestNotifications,
+  updatePending = false,
+  onApplyUpdate,
   onExportBackup,
   onRestoreBackup,
 }) {
   const { styles, colors } = useStyles(createStyles);
   const { mode, setMode } = useAppTheme();
   const rest = restSettings || { enabled: true, seconds: 90, sound: false };
-  const notificationsGranted = notifications?.status === 'granted';
-
+  const version = Constants.expoConfig?.version;
   // Sección actual (el editor de un día cuenta como parte de Rutinas).
   const isActive = (path) =>
     path === '/' ? pathname === '/' : pathname.startsWith(path);
@@ -106,20 +116,48 @@ export default function SettingsDrawer({
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.header}>
-              <View>
-                <Text style={styles.eyebrow}>MI GYM</Text>
-                <Text style={styles.title}>Ajustes</Text>
+              <View style={styles.brand}>
+                <View style={styles.brandBadge}>
+                  <Text style={styles.brandBadgeText}>MG</Text>
+                </View>
+                <View>
+                  <Text style={styles.title}>My Gym</Text>
+                  <Text style={styles.eyebrow}>MENÚ Y AJUSTES</Text>
+                </View>
               </View>
 
               <TouchableOpacity
                 style={styles.closeButton}
                 onPress={onClose}
                 accessibilityRole="button"
-                accessibilityLabel="Cerrar ajustes"
+                accessibilityLabel="Cerrar el menú"
               >
                 <Text style={styles.closeText}>✕</Text>
               </TouchableOpacity>
             </View>
+
+            {updatePending ? (
+              <View style={styles.updateCard}>
+                <View style={styles.updateText}>
+                  <Text style={styles.updateTitle}>Actualización lista</Text>
+                  <Text style={styles.updateHint}>
+                    Reiniciá la app cuando quieras para usar la versión nueva.
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.updateButton}
+                  onPress={() => {
+                    onClose();
+                    onApplyUpdate?.();
+                  }}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel="Reiniciar la app para aplicar la actualización"
+                >
+                  <Text style={styles.updateButtonText}>Reiniciar</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
 
             <Text style={styles.sectionLabel}>Entrenamiento</Text>
 
@@ -313,30 +351,6 @@ export default function SettingsDrawer({
                 />
               </View>
 
-              <View style={styles.divider} />
-
-              <View style={styles.switchRow}>
-                <View style={styles.switchText}>
-                  <Text style={styles.cardTitle}>Aviso con la app cerrada</Text>
-                  <Text style={styles.cardHint}>
-                    {notificationsGranted
-                      ? 'Activo: llega una notificación al terminar, aunque cierres la app o bloquees la pantalla.'
-                      : 'Desactivado: sin permiso de notificaciones, el aviso solo llega con la app abierta.'}
-                  </Text>
-                </View>
-                {!notificationsGranted ? (
-                  <TouchableOpacity
-                    style={styles.notifButton}
-                    onPress={onRequestNotifications}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Activar las notificaciones"
-                  >
-                    <Text style={styles.notifButtonText}>Activar</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-
               <Text style={styles.cardHint}>
                 La vibración siempre está activa cuando termina la cuenta.
               </Text>
@@ -427,7 +441,9 @@ export default function SettingsDrawer({
               </Text>
             </View>
 
-            <Text style={styles.footer}>My Gym · v1.1.1</Text>
+            <Text style={styles.footer}>
+              My Gym{version ? ` · v${version}` : ''}
+            </Text>
           </ScrollView>
         </SafeAreaView>
       </View>
@@ -437,269 +453,324 @@ export default function SettingsDrawer({
 
 const createStyles = (colors) =>
   StyleSheet.create({
-  overlay: {
-    flex: 1,
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: colors.overlay,
-  },
-  sheet: {
-    width: '82%',
-    maxWidth: 340,
-    backgroundColor: colors.bgSoft,
-    borderLeftWidth: 1,
-    borderLeftColor: colors.border,
-  },
-  sheetContent: {
-    padding: spacing.xl,
-    paddingBottom: spacing.xxl,
-    gap: spacing.md,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    marginBottom: spacing.xs,
-  },
-  eyebrow: {
-    color: colors.primary,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.6,
-  },
-  title: {
-    color: colors.text,
-    fontSize: 26,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    marginTop: 2,
-  },
-  closeButton: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  closeText: {
-    color: colors.textMuted,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  sectionLabel: {
-    color: colors.textFaint,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.4,
-    textTransform: 'uppercase',
-    marginTop: spacing.sm,
-  },
-  navGroup: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
-  navRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: 14,
-    paddingHorizontal: 14,
-  },
-  navIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-  },
-  navIconText: {
-    color: colors.primaryText,
-    fontSize: 17,
-    fontWeight: '800',
-  },
-  navText: {
-    flex: 1,
-    gap: 2,
-  },
-  navRowActive: {
-    backgroundColor: colors.primarySoft,
-  },
-
-  navIconActive: {
-    backgroundColor: colors.surface,
-    borderColor: colors.primary,
-  },
-
-  navTitleActive: {
-    color: colors.primaryText,
-  },
-
-  notifButton: {
-    paddingVertical: 9,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radius.md,
-    backgroundColor: colors.primaryStrong,
-  },
-
-  notifButtonText: {
-    color: colors.onPrimary,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-
-  navTitle: {
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  navSubtitle: {
-    color: colors.textMuted,
-    fontSize: 11.5,
-    lineHeight: 16,
-  },
-  navChevron: {
-    color: colors.textFaint,
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border,
-    marginLeft: 64,
-  },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 14,
-    gap: spacing.sm,
-  },
-  cardTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  cardHint: {
-    color: colors.textMuted,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.md,
-  },
-
-  switchText: {
-    flex: 1,
-    gap: 2,
-  },
-
-  dimmed: {
-    opacity: 0.45,
-  },
-
-  restStepper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.lg,
-    marginVertical: spacing.sm,
-  },
-
-  restStepButton: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceHigh,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-
-  restStepDisabled: {
-    opacity: 0.4,
-  },
-
-  restStepText: {
-    color: colors.primaryText,
-    fontSize: 22,
-    fontWeight: '800',
-    marginTop: -2,
-  },
-
-  restDuration: {
-    minWidth: 84,
-    textAlign: 'center',
-    color: colors.text,
-    fontSize: 24,
-    fontWeight: '800',
-  },
-
-  restPresets: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-
-  restPreset: {
-    flexGrow: 1,
-    minWidth: 56,
-    paddingVertical: 9,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-
-  options: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.xs,
-  },
-  option: {
-    flex: 1,
-    paddingVertical: 11,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  optionActive: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primary,
-  },
-  optionText: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  optionTextActive: {
-    color: colors.primaryText,
-  },
-  footer: {
-    color: colors.textFaint,
-    fontSize: 10,
-    textAlign: 'center',
-    marginTop: spacing.md,
-    letterSpacing: 0.6,
-  },
-});
+    overlay: {
+      flex: 1,
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+    },
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+    },
+    sheet: {
+      width: '86%',
+      maxWidth: 360,
+      backgroundColor: colors.bgSoft,
+      borderTopLeftRadius: radius.xl,
+      borderBottomLeftRadius: radius.xl,
+      borderLeftWidth: 1,
+      borderLeftColor: colors.borderStrong,
+      overflow: 'hidden',
+    },
+    sheetContent: {
+      padding: spacing.xl,
+      paddingBottom: spacing.xxl,
+      gap: spacing.md,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: spacing.xs,
+    },
+    brand: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+    },
+    brandBadge: {
+      width: 44,
+      height: 44,
+      borderRadius: radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.primaryStrong,
+      ...colors.cardShadow,
+    },
+    brandBadgeText: {
+      color: colors.onPrimary,
+      fontSize: 16,
+      fontWeight: '900',
+      letterSpacing: 0.5,
+    },
+    eyebrow: {
+      color: colors.primaryText,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 1.6,
+      marginTop: 1,
+    },
+    title: {
+      color: colors.text,
+      fontSize: 22,
+      fontWeight: '800',
+      letterSpacing: -0.4,
+    },
+    closeButton: {
+      width: 36,
+      height: 36,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    closeText: {
+      color: colors.textMuted,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    updateCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      padding: 14,
+      borderRadius: radius.lg,
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.primaryBorder,
+    },
+    updateText: {
+      flex: 1,
+      gap: 2,
+    },
+    updateTitle: {
+      color: colors.primaryText,
+      fontSize: 14,
+      fontWeight: '800',
+    },
+    updateHint: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    updateButton: {
+      paddingVertical: 9,
+      paddingHorizontal: spacing.lg,
+      borderRadius: radius.md,
+      backgroundColor: colors.primaryStrong,
+    },
+    updateButtonText: {
+      color: colors.onPrimary,
+      fontSize: 13,
+      fontWeight: '800',
+    },
+    sectionLabel: {
+      color: colors.textMuted,
+      fontSize: 11,
+      fontWeight: '800',
+      letterSpacing: 1.4,
+      textTransform: 'uppercase',
+      marginTop: spacing.md,
+      paddingHorizontal: 2,
+    },
+    navGroup: {
+      backgroundColor: colors.surface,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      overflow: 'hidden',
+      ...colors.cardShadow,
+    },
+    navRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      paddingVertical: 13,
+      paddingHorizontal: 14,
+    },
+    navRowActive: {
+      backgroundColor: colors.primarySoft,
+    },
+    navRowPressed: {
+      backgroundColor: colors.surfaceAlt,
+    },
+    navAccent: {
+      position: 'absolute',
+      left: 0,
+      top: 10,
+      bottom: 10,
+      width: 4,
+      borderTopRightRadius: radius.sm,
+      borderBottomRightRadius: radius.sm,
+      backgroundColor: colors.primary,
+    },
+    navIcon: {
+      width: 40,
+      height: 40,
+      borderRadius: radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.primaryBorder,
+    },
+    navIconActive: {
+      backgroundColor: colors.primaryStrong,
+      borderColor: colors.primaryStrong,
+    },
+    navIconText: {
+      color: colors.primaryText,
+      fontSize: 17,
+      fontWeight: '800',
+    },
+    navIconTextActive: {
+      color: colors.onPrimary,
+    },
+    navText: {
+      flex: 1,
+      gap: 2,
+    },
+    navTitle: {
+      color: colors.text,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    navTitleActive: {
+      color: colors.primaryText,
+      fontWeight: '800',
+    },
+    navSubtitle: {
+      color: colors.textMuted,
+      fontSize: 11.5,
+      lineHeight: 16,
+    },
+    navChevron: {
+      color: colors.textFaint,
+      fontSize: 22,
+      fontWeight: '700',
+    },
+    navChevronActive: {
+      color: colors.primary,
+    },
+    divider: {
+      height: 1,
+      backgroundColor: colors.border,
+      marginLeft: 66,
+    },
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 16,
+      gap: spacing.md,
+      ...colors.cardShadow,
+    },
+    cardTitle: {
+      color: colors.text,
+      fontSize: 14,
+      fontWeight: '800',
+    },
+    cardHint: {
+      color: colors.textMuted,
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    switchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+    },
+    switchText: {
+      flex: 1,
+      gap: 2,
+    },
+    dimmed: {
+      opacity: 0.45,
+    },
+    restStepper: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.lg,
+      marginVertical: spacing.sm,
+    },
+    restStepButton: {
+      width: 44,
+      height: 44,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.primaryBorder,
+    },
+    restStepDisabled: {
+      opacity: 0.4,
+    },
+    restStepText: {
+      color: colors.primaryText,
+      fontSize: 22,
+      fontWeight: '800',
+      marginTop: -2,
+    },
+    restDuration: {
+      minWidth: 84,
+      textAlign: 'center',
+      color: colors.text,
+      fontSize: 26,
+      fontWeight: '800',
+    },
+    restPresets: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+    },
+    restPreset: {
+      flexGrow: 1,
+      minWidth: 56,
+      paddingVertical: 9,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+      backgroundColor: colors.bg,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    options: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
+    },
+    option: {
+      flex: 1,
+      paddingVertical: 11,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+      backgroundColor: colors.bg,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    optionActive: {
+      backgroundColor: colors.primarySoft,
+      borderColor: colors.primary,
+    },
+    optionText: {
+      color: colors.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    optionTextActive: {
+      color: colors.primaryText,
+    },
+    footer: {
+      color: colors.textFaint,
+      fontSize: 11,
+      textAlign: 'center',
+      marginTop: spacing.md,
+      letterSpacing: 0.6,
+    },
+  });

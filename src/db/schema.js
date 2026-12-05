@@ -61,7 +61,9 @@ export const SCHEMA_SQL = `
     -- Cronómetro de descanso al confirmar una serie (la vibración siempre está activa)
     rest_timer_enabled INTEGER NOT NULL DEFAULT 1 CHECK (rest_timer_enabled IN (0, 1)),
     rest_seconds INTEGER NOT NULL DEFAULT 90 CHECK (rest_seconds BETWEEN 15 AND 600),
-    rest_sound_enabled INTEGER NOT NULL DEFAULT 0 CHECK (rest_sound_enabled IN (0, 1))
+    rest_sound_enabled INTEGER NOT NULL DEFAULT 0 CHECK (rest_sound_enabled IN (0, 1)),
+    -- Si ya se mostró el diálogo del sistema de notificaciones (se pide una sola vez)
+    notification_prompted INTEGER NOT NULL DEFAULT 0 CHECK (notification_prompted IN (0, 1))
   );
 
   -- Borrador de la sesión en curso: lo que se va cargando antes de finalizar.

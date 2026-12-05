@@ -7,7 +7,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Alert, Linking, Share } from 'react-native';
+import { Alert, AppState, Share } from 'react-native';
+import * as Updates from 'expo-updates';
 import { usePathname, useRouter } from 'expo-router';
 import { getDatabase } from '../db/database';
 import { createBackup, serializeBackup } from '../db/backup';
@@ -18,10 +19,10 @@ import {
   saveRestSettings,
 } from '../db/settings';
 import {
+  askNotificationPermissionOnce,
   configureRestNotifications,
-  ensureNotificationPermission,
-  getNotificationStatus,
 } from '../utils/rest-notifications';
+import { applyUpdate, checkAndFetchUpdate } from '../utils/ota';
 import { toISODate } from '../utils/format';
 import RestoreBackupModal from './restore-backup-modal';
 import SettingsDrawer from './settings-drawer';
@@ -45,6 +46,8 @@ export function AppShellProvider({ children }) {
   const router = useRouter();
   const pathname = usePathname();
   const { reloadTheme } = useAppTheme();
+  // Actualización OTA ya descargada, lista para aplicar al reiniciar
+  const { isUpdatePending } = Updates.useUpdates();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
@@ -53,10 +56,6 @@ export function AppShellProvider({ children }) {
   const [catalogCount, setCatalogCount] = useState(0);
   const [routinesCount, setRoutinesCount] = useState(0);
   const [restSettings, setRestSettings] = useState(DEFAULT_REST_SETTINGS);
-  const [notifications, setNotifications] = useState({
-    status: 'undetermined',
-    canAskAgain: true,
-  });
   const [dataChange, setDataChange] = useState({ id: 0, reset: false });
 
   const mountedRef = useRef(true);
@@ -70,7 +69,7 @@ export function AppShellProvider({ children }) {
   const refresh = useCallback(async () => {
     try {
       const db = await getDatabase();
-      const [settingsRow, catalogRow, active, rest, notif] = await Promise.all([
+      const [settingsRow, catalogRow, active, rest] = await Promise.all([
         db.getFirstAsync(
           'SELECT progression_weeks FROM app_settings WHERE id = 1;'
         ),
@@ -79,14 +78,12 @@ export function AppShellProvider({ children }) {
         ),
         getActiveRoutines(db),
         getRestSettings(db),
-        getNotificationStatus(),
       ]);
       if (!mountedRef.current) return;
       setProgressionWeeks(Number(settingsRow?.progression_weeks) === 1 ? 1 : 2);
       setCatalogCount(Number(catalogRow?.total) || 0);
       setRoutinesCount(active.length);
       setRestSettings(rest);
-      setNotifications(notif);
     } catch (err) {
       console.error('Error cargando los ajustes:', err);
     }
@@ -94,9 +91,25 @@ export function AppShellProvider({ children }) {
 
   useEffect(() => {
     refresh();
-    // Canales de notificación (Android) listos desde el arranque
-    configureRestNotifications();
   }, [refresh]);
+
+  // Al iniciar la app: canales de notificación (Android) y, una sola vez, el
+  // permiso de notificaciones (diálogo del sistema). Si se rechaza, la app
+  // sigue igual y no se vuelve a pedir.
+  useEffect(() => {
+    (async () => {
+      await configureRestNotifications();
+      await askNotificationPermissionOnce();
+    })();
+  }, []);
+
+  // Al volver a primer plano se busca una actualización OTA (sin bloquear).
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkAndFetchUpdate();
+    });
+    return () => subscription.remove();
+  }, []);
 
   const openMenu = useCallback(() => {
     refresh();
@@ -145,26 +158,9 @@ export function AppShellProvider({ children }) {
         return;
       }
 
-      // Al activar el cronómetro o el sonido se pide el permiso de avisos
-      // (una sola vez, en el momento en que tiene sentido).
-      if (patch.enabled === true || patch.sound === true) {
-        await ensureNotificationPermission();
-        if (mountedRef.current) setNotifications(await getNotificationStatus());
-      }
     },
     [refresh]
   );
-
-  const handleRequestNotifications = useCallback(async () => {
-    const current = await getNotificationStatus();
-    if (current.status !== 'granted' && !current.canAskAgain) {
-      // Ya se rechazó: solo se pueden activar desde los ajustes del sistema.
-      Linking.openSettings().catch(() => {});
-      return;
-    }
-    await ensureNotificationPermission();
-    if (mountedRef.current) setNotifications(await getNotificationStatus());
-  }, []);
 
   const handleNavigate = useCallback(
     (path) => {
@@ -224,8 +220,8 @@ export function AppShellProvider({ children }) {
         onNavigate={handleNavigate}
         restSettings={restSettings}
         onChangeRestSettings={handleChangeRest}
-        notifications={notifications}
-        onRequestNotifications={handleRequestNotifications}
+        updatePending={isUpdatePending}
+        onApplyUpdate={applyUpdate}
         onExportBackup={handleExportBackup}
         onRestoreBackup={handleOpenRestore}
       />
