@@ -37,7 +37,15 @@
           "imageWidth": 245
         }
       ],
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-audio",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#10b981"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
@@ -52,6 +60,12 @@
       "eas": {
         "projectId": "a3d65150-aa36-4342-a2f2-11d500375dc6"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/a3d65150-aa36-4342-a2f2-11d500375dc6"
     }
   }
 }

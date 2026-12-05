@@ -1,54 +1,42 @@
 /**
- * Aviso al terminar el descanso.
+ * Aviso al terminar el descanso cuando la app está abierta.
  *
  * - La vibración usa la API de React Native y SIEMPRE se dispara.
- * - El sonido es opcional. Usa expo-audio si está instalado en el proyecto
- *   (se carga de forma opcional para no sumar peso ni romper la compilación
- *   si no está). Sin expo-audio, solo vibra.
+ * - El sonido (assets/sounds/rest-end.wav) usa expo-audio y es opcional.
+ *
+ * Con la app cerrada o la pantalla bloqueada el aviso lo da la notificación
+ * local (ver rest-notifications.js).
  */
 import { Vibration } from 'react-native';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
-let audioModule = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  audioModule = require('expo-audio');
-} catch {
-  audioModule = null;
-}
-
-// Pitido corto de 0,6 s (assets/sounds/rest-end.wav)
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const REST_SOUND = require('../../assets/sounds/rest-end.wav');
 
-const VIBRATION_PATTERN = [0, 350, 150, 350, 150, 600];
+export const REST_VIBRATION_PATTERN = [0, 350, 150, 350, 150, 600];
 
 let player = null;
 
-/** ¿Se puede reproducir sonido en esta compilación? */
-export function isRestSoundAvailable() {
-  return typeof audioModule?.createAudioPlayer === 'function';
-}
-
 export function vibrateRestEnd() {
   try {
-    Vibration.vibrate(VIBRATION_PATTERN);
+    Vibration.vibrate(REST_VIBRATION_PATTERN);
   } catch (err) {
     console.warn('No se pudo vibrar:', err);
   }
 }
 
 export async function playRestSound() {
-  if (!isRestSoundAvailable()) return;
-
   try {
     if (!player) {
-      await audioModule.setAudioModeAsync?.({ playsInSilentMode: true });
-      player = audioModule.createAudioPlayer(REST_SOUND);
+      await setAudioModeAsync({ playsInSilentMode: true });
+      player = createAudioPlayer(REST_SOUND);
     }
-    player.seekTo?.(0);
+    await player.seekTo(0);
     player.play();
   } catch (err) {
     console.warn('No se pudo reproducir el sonido:', err);
+    // Si el reproductor quedó en mal estado, se vuelve a crear en el próximo aviso.
+    player = null;
   }
 }
 

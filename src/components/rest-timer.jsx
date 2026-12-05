@@ -3,12 +3,22 @@ import { AppState, View, Text, TouchableOpacity, StyleSheet } from 'react-native
 import { radius, spacing } from '../constants/app-theme';
 import { formatClock } from '../utils/format';
 import { notifyRestFinished } from '../utils/rest-alert';
+import {
+  cancelRestNotification,
+  dismissRestNotifications,
+  scheduleRestNotification,
+} from '../utils/rest-notifications';
 import { useStyles } from './theme-provider';
 
 /**
  * Cronómetro de descanso: cuenta regresiva que se reinicia cada vez que cambia
- * `run.id` (al confirmar una serie). Al llegar a cero vibra siempre y, si se
- * activó, suena. Se puede pausar, reiniciar o cerrar.
+ * `run.id` (al confirmar una serie). Se puede pausar, reiniciar o cerrar.
+ *
+ * Aviso al terminar (sin duplicar):
+ * - App abierta: vibra siempre y, si se activó, suena (aviso inmediato).
+ * - App en segundo plano, cerrada o pantalla bloqueada: llega una notificación
+ *   local programada para la hora exacta de fin. Se cancela y reprograma al
+ *   pausar, reanudar, reiniciar o cerrar.
  *
  * La cuenta se calcula con la hora de fin (no sumando ticks), así sigue
  * siendo exacta si la app estuvo un rato en segundo plano.
@@ -27,33 +37,91 @@ export default function RestTimer({ run, soundEnabled, onClose }) {
   const soundRef = useRef(soundEnabled);
   soundRef.current = soundEnabled;
 
+  // Notificación programada (id) y un contador para descartar programaciones
+  // que terminan de resolverse después de haber sido canceladas.
+  const notificationIdRef = useRef(null);
+  const scheduleTokenRef = useRef(0);
+  // Terminó con la app fuera de pantalla y sin notificación: avisar al volver.
+  const lateAlertRef = useRef(false);
+
   const totalMs = run.seconds * 1000;
 
-  const tick = useCallback(() => {
-    if (pausedRef.current || finishedRef.current) return;
-
-    const left = endsAtRef.current - Date.now();
-    if (left <= 0) {
-      finishedRef.current = true;
-      remainingRef.current = 0;
-      setRemainingMs(0);
-      setFinished(true);
-      notifyRestFinished({ sound: soundRef.current });
-      return;
-    }
-    remainingRef.current = left;
-    setRemainingMs(left);
+  const cancelNotification = useCallback(() => {
+    scheduleTokenRef.current += 1;
+    const id = notificationIdRef.current;
+    notificationIdRef.current = null;
+    if (id) cancelRestNotification(id);
   }, []);
 
+  const scheduleNotification = useCallback(
+    (ms) => {
+      cancelNotification();
+      const token = scheduleTokenRef.current;
+      scheduleRestNotification({ seconds: ms / 1000, sound: soundRef.current })
+        .then((id) => {
+          if (!id) return;
+          if (token !== scheduleTokenRef.current) {
+            cancelRestNotification(id);
+            return;
+          }
+          notificationIdRef.current = id;
+        })
+        .catch(() => {});
+    },
+    [cancelNotification]
+  );
+
+  const tick = useCallback(() => {
+    if (pausedRef.current) return;
+
+    const isActive = AppState.currentState === 'active';
+
+    if (finishedRef.current) {
+      // Volvió a la app después de terminar: sin aviso nuevo si ya llegó la
+      // notificación; si no había (sin permiso), se avisa ahora.
+      if (isActive) {
+        dismissRestNotifications();
+        if (lateAlertRef.current) {
+          lateAlertRef.current = false;
+          notifyRestFinished({ sound: soundRef.current });
+        }
+      }
+      return;
+    }
+
+    const left = endsAtRef.current - Date.now();
+    if (left > 0) {
+      remainingRef.current = left;
+      setRemainingMs(left);
+      return;
+    }
+
+    finishedRef.current = true;
+    remainingRef.current = 0;
+    setRemainingMs(0);
+    setFinished(true);
+
+    if (isActive) {
+      // Aviso inmediato en pantalla; la notificación ya no hace falta.
+      cancelNotification();
+      notifyRestFinished({ sound: soundRef.current });
+    } else if (!notificationIdRef.current) {
+      lateAlertRef.current = true;
+    }
+  }, [cancelNotification]);
+
   const restart = useCallback(() => {
-    endsAtRef.current = Date.now() + run.seconds * 1000;
-    remainingRef.current = run.seconds * 1000;
+    const ms = run.seconds * 1000;
+    endsAtRef.current = Date.now() + ms;
+    remainingRef.current = ms;
     pausedRef.current = false;
     finishedRef.current = false;
+    lateAlertRef.current = false;
     setPaused(false);
     setFinished(false);
-    setRemainingMs(run.seconds * 1000);
-  }, [run.seconds]);
+    setRemainingMs(ms);
+    scheduleNotification(ms);
+  }, [run.seconds, scheduleNotification]);
 
   // Una serie nueva confirmada (otro run.id) reinicia la cuenta.
   useEffect(() => {
@@ -71,6 +139,9 @@ export default function RestTimer({ run, soundEnabled, onClose }) {
     };
   }, [tick]);
 
+  // Al cerrar el cronómetro (se desmonta) se cancela la notificación pendiente.
+  useEffect(() => cancelNotification, [cancelNotification]);
+
   const togglePause = () => {
     if (finishedRef.current) return;
 
@@ -78,11 +149,13 @@ export default function RestTimer({ run, soundEnabled, onClose }) {
       endsAtRef.current = Date.now() + remainingRef.current;
       pausedRef.current = false;
       setPaused(false);
+      scheduleNotification(remainingRef.current);
     } else {
       remainingRef.current = Math.max(0, endsAtRef.current - Date.now());
       setRemainingMs(remainingRef.current);
       pausedRef.current = true;
       setPaused(true);
+      cancelNotification();
     }
   };
 

@@ -105,6 +105,13 @@ npx tsc --noEmit    # typecheck (también revisa la sintaxis de los .jsx)
   se quitan. Cada serie tiene su propio **RIR** (Sin RIR / 1 / 2 / 3, opcional) y un botón **✓** para confirmarla.
 - **Cronómetro de descanso** (Ajustes → Descanso): se activa o desactiva, se elige la duración (15 s a 10 min) y
   arranca al confirmar una serie. Al terminar **siempre vibra**; el **sonido** es opcional.
-- El sonido usa `expo-audio`, que no está instalado por defecto (para no sumar peso ni tocar el lock). Se detecta
-  solo: para habilitarlo, `npx expo install expo-audio` y volver a compilar. Sin eso, el cronómetro vibra y el
-  interruptor de sonido queda deshabilitado.
+- El sonido usa `expo-audio` (reproduce `assets/sounds/rest-end.wav`). Con la app abierta, el aviso es inmediato
+  (vibración siempre, sonido si está activado). Con la app cerrada o la pantalla bloqueada llega una **notificación
+  local** (`expo-notifications`) programada para la hora exacta de fin; se cancela o reprograma al pausar, reanudar,
+  reiniciar o cerrar el cronómetro. El permiso de notificaciones se pide al activar el cronómetro o el sonido (o la
+  primera vez que se usa).
+
+## Navegación
+
+La barra lateral vive en el layout raíz (`src/components/app-shell.jsx`): el botón ☰ está en todas las pantallas y
+la sección actual aparece resaltada, así que se puede ir de una pantalla a otra sin volver al inicio.

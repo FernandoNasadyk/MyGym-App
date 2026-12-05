@@ -17,25 +17,27 @@ import {
   REST_STEP_SECONDS,
 } from '../constants/training';
 import { formatRestDuration } from '../utils/format';
-import { isRestSoundAvailable } from '../utils/rest-alert';
 import { useAppTheme, useStyles } from './theme-provider';
 
-function NavRow({ glyph, title, subtitle, onPress }) {
+function NavRow({ glyph, title, subtitle, onPress, active = false }) {
   const { styles } = useStyles(createStyles);
   return (
     <TouchableOpacity
-      style={styles.navRow}
+      style={[styles.navRow, active && styles.navRowActive]}
       onPress={onPress}
       activeOpacity={0.8}
       accessibilityRole="button"
+      accessibilityState={{ selected: active }}
       accessibilityLabel={title}
     >
-      <View style={styles.navIcon}>
+      <View style={[styles.navIcon, active && styles.navIconActive]}>
         <Text style={styles.navIconText}>{glyph}</Text>
       </View>
 
       <View style={styles.navText}>
-        <Text style={styles.navTitle}>{title}</Text>
+        <Text style={[styles.navTitle, active && styles.navTitleActive]}>
+          {title}
+        </Text>
         {subtitle ? <Text style={styles.navSubtitle}>{subtitle}</Text> : null}
       </View>
 
@@ -45,12 +47,14 @@ function NavRow({ glyph, title, subtitle, onPress }) {
 }
 
 /**
- * Panel lateral de ajustes: accesos a rutinas, historial y catálogo, la
- * preferencia de progresión, el tema (claro/oscuro) y el respaldo de datos.
+ * Panel lateral (disponible en todas las pantallas): navegación entre
+ * secciones con la actual resaltada, preferencia de progresión, cronómetro de
+ * descanso, tema (claro/oscuro) y respaldo de datos.
  */
 export default function SettingsDrawer({
   visible,
   onClose,
+  pathname = '/',
   progressionWeeks,
   saving,
   onChangeWeeks,
@@ -59,13 +63,19 @@ export default function SettingsDrawer({
   onNavigate,
   restSettings,
   onChangeRestSettings,
+  notifications,
+  onRequestNotifications,
   onExportBackup,
   onRestoreBackup,
 }) {
   const { styles, colors } = useStyles(createStyles);
   const { mode, setMode } = useAppTheme();
   const rest = restSettings || { enabled: true, seconds: 90, sound: false };
-  const soundAvailable = isRestSoundAvailable();
+  const notificationsGranted = notifications?.status === 'granted';
+
+  // Sección actual (el editor de un día cuenta como parte de Rutinas).
+  const isActive = (path) =>
+    path === '/' ? pathname === '/' : pathname.startsWith(path);
 
   const navigateTo = (path) => {
     onClose();
@@ -115,8 +125,17 @@ export default function SettingsDrawer({
 
             <View style={styles.navGroup}>
               <NavRow
+                glyph="●"
+                title="Entrenamiento de hoy"
+                subtitle="Tu rutina del día"
+                active={isActive('/')}
+                onPress={() => navigateTo('/')}
+              />
+              <View style={styles.divider} />
+              <NavRow
                 glyph="▤"
                 title="Rutinas"
+                active={isActive('/routine')}
                 subtitle={`Cargá ejercicios en cada día · ${routinesCount} ${
                   routinesCount === 1 ? 'día activo' : 'días activos'
                 }`}
@@ -127,6 +146,7 @@ export default function SettingsDrawer({
                 glyph="↺"
                 title="Historial de sesiones"
                 subtitle="Revisá tus sesiones · filtrá por ejercicio"
+                active={isActive('/history')}
                 onPress={() => navigateTo('/history')}
               />
               <View style={styles.divider} />
@@ -134,6 +154,7 @@ export default function SettingsDrawer({
                 glyph="▲"
                 title="Progreso y comparativas"
                 subtitle="Tu carga real: semana vs. semana o mes anterior"
+                active={isActive('/progress')}
                 onPress={() => navigateTo('/progress')}
               />
               <View style={styles.divider} />
@@ -143,6 +164,7 @@ export default function SettingsDrawer({
                 subtitle={`${catalogCount} ${
                   catalogCount === 1 ? 'ejercicio cargado' : 'ejercicios cargados'
                 }`}
+                active={isActive('/exercises')}
                 onPress={() => navigateTo('/exercises')}
               />
             </View>
@@ -279,19 +301,40 @@ export default function SettingsDrawer({
                 <View style={styles.switchText}>
                   <Text style={styles.cardTitle}>Sonido al terminar</Text>
                   <Text style={styles.cardHint}>
-                    {soundAvailable
-                      ? 'Además de la vibración, suena un aviso al terminar.'
-                      : 'No disponible en esta compilación. Solo vibra.'}
+                    Además de la vibración, suena un aviso al terminar.
                   </Text>
                 </View>
                 <Switch
-                  value={rest.sound && soundAvailable}
+                  value={rest.sound}
                   onValueChange={(value) => onChangeRestSettings?.({ sound: value })}
-                  disabled={!soundAvailable}
                   trackColor={{ false: colors.surfaceHigh, true: colors.primaryBorder }}
-                  thumbColor={rest.sound && soundAvailable ? colors.primary : colors.textFaint}
+                  thumbColor={rest.sound ? colors.primary : colors.textFaint}
                   accessibilityLabel="Activar el sonido al terminar el descanso"
                 />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.switchRow}>
+                <View style={styles.switchText}>
+                  <Text style={styles.cardTitle}>Aviso con la app cerrada</Text>
+                  <Text style={styles.cardHint}>
+                    {notificationsGranted
+                      ? 'Activo: llega una notificación al terminar, aunque cierres la app o bloquees la pantalla.'
+                      : 'Desactivado: sin permiso de notificaciones, el aviso solo llega con la app abierta.'}
+                  </Text>
+                </View>
+                {!notificationsGranted ? (
+                  <TouchableOpacity
+                    style={styles.notifButton}
+                    onPress={onRequestNotifications}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Activar las notificaciones"
+                  >
+                    <Text style={styles.notifButtonText}>Activar</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
 
               <Text style={styles.cardHint}>
@@ -490,6 +533,32 @@ const createStyles = (colors) =>
     flex: 1,
     gap: 2,
   },
+  navRowActive: {
+    backgroundColor: colors.primarySoft,
+  },
+
+  navIconActive: {
+    backgroundColor: colors.surface,
+    borderColor: colors.primary,
+  },
+
+  navTitleActive: {
+    color: colors.primaryText,
+  },
+
+  notifButton: {
+    paddingVertical: 9,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.md,
+    backgroundColor: colors.primaryStrong,
+  },
+
+  notifButtonText: {
+    color: colors.onPrimary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
   navTitle: {
     color: colors.text,
     fontSize: 15,

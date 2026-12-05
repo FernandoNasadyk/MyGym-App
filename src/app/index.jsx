@@ -8,7 +8,6 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  Share,
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
@@ -16,7 +15,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { getDatabase } from '../db/database';
 import { getActiveRoutines, getTodayRoutine } from '../db/routines';
-import { createBackup, serializeBackup } from '../db/backup';
 import {
   applyDraftPayload,
   buildDraftPayload,
@@ -34,13 +32,11 @@ import {
 import { getDayLabel, getTodayCode } from '../constants/weekdays';
 import { radius, spacing } from '../constants/app-theme';
 import { RIR_OPTIONS, WEIGHT_STEP } from '../constants/training';
-import SettingsDrawer from '../components/settings-drawer';
 import ProgressBar from '../components/progress-bar';
 import WorkoutSummaryModal from '../components/workout-summary-modal';
-import RestoreBackupModal from '../components/restore-backup-modal';
 import PendingDraftModal from '../components/pending-draft-modal';
 import RestTimer from '../components/rest-timer';
-import { DEFAULT_REST_SETTINGS, getRestSettings, saveRestSettings } from '../db/settings';
+import { useAppShell } from '../components/app-shell';
 import {
   formatDateLong,
   formatTodayLong,
@@ -63,7 +59,7 @@ import {
   sanitizeRepsInput,
   sanitizeWeightInput,
 } from '../utils/workout-draft';
-import { useAppTheme, useStyles } from '../components/theme-provider';
+import { useStyles } from '../components/theme-provider';
 
 function ExerciseCard({
   exercise,
@@ -289,7 +285,7 @@ function ExerciseCard({
 export default function IndexScreen() {
   const { styles, colors } = useStyles(createStyles);
   const router = useRouter();
-  const { reloadTheme } = useAppTheme();
+  const { openMenu, restSettings, dataChange } = useAppShell();
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -305,7 +301,6 @@ export default function IndexScreen() {
   });
   const [drafts, setDrafts] = useState({});
   const [suggestions, setSuggestions] = useState(() => new Map());
-  const [restSettings, setRestSettings] = useState(DEFAULT_REST_SETTINGS);
   const [restRun, setRestRun] = useState(null);
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [warmupOpen, setWarmupOpen] = useState(true);
@@ -313,16 +308,11 @@ export default function IndexScreen() {
   const [saving, setSaving] = useState(false);
   const [summary, setSummary] = useState(null);
   const [confirmingFinish, setConfirmingFinish] = useState(false);
-  const [restoreOpen, setRestoreOpen] = useState(false);
   const [draftNotice, setDraftNotice] = useState(null);
   const [pendingDraft, setPendingDraft] = useState(null);
   const [pendingBusy, setPendingBusy] = useState(false);
   const [recoveryDate, setRecoveryDate] = useState(null);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [progressionWeeks, setProgressionWeeks] = useState(2);
-  const [savingSetting, setSavingSetting] = useState(false);
-  const [catalogCount, setCatalogCount] = useState(0);
 
   // Datos que las cargas necesitan sin volver a crear el callback.
   const chosenRoutineIdRef = useRef(null);
@@ -407,8 +397,6 @@ export default function IndexScreen() {
           'SELECT progression_weeks FROM app_settings WHERE id = 1;'
         );
         const weeks = settings?.progression_weeks === 1 ? 1 : 2;
-        setProgressionWeeks(weeks);
-        setRestSettings(await getRestSettings(db));
 
         // Solo los días con ejercicios cargados cuentan como rutinas.
         const [allRoutines, today] = await Promise.all([
@@ -428,11 +416,6 @@ export default function IndexScreen() {
         }
         const active = chosen || today || null;
         setActiveRoutine(active);
-
-        const catalogRow = await db.getFirstAsync(
-          'SELECT COUNT(*) AS total FROM exercises WHERE is_active = 1;'
-        );
-        setCatalogCount(Number(catalogRow?.total) || 0);
 
         if (!active) {
           loadedKeyRef.current = null;
@@ -595,18 +578,6 @@ export default function IndexScreen() {
     }
   };
 
-  const handleChangeRestSettings = async (patch) => {
-    setRestSettings((current) => ({ ...current, ...patch }));
-    if (patch.enabled === false) setRestRun(null);
-
-    try {
-      const db = await getDatabase();
-      setRestSettings(await saveRestSettings(db, patch));
-    } catch (err) {
-      console.error('Error guardando el cronómetro de descanso:', err);
-    }
-  };
-
   const toggleCollapsed = (exerciseId) => {
     setCollapsed((previous) => {
       const next = new Set(previous);
@@ -685,33 +656,6 @@ export default function IndexScreen() {
     }
   };
 
-  const handleExportBackup = () => {
-    // Esperamos a que el panel de ajustes termine de cerrarse
-    setTimeout(async () => {
-      try {
-        const db = await getDatabase();
-        const backup = await createBackup(db);
-        await Share.share({
-          title: `Respaldo My Gym ${toISODate()}`,
-          message: serializeBackup(backup),
-        });
-      } catch (err) {
-        console.error('Error exportando la copia de seguridad:', err);
-        setStatusMsg('No se pudo exportar la copia de seguridad.');
-      }
-    }, 400);
-  };
-
-  const handleOpenRestore = () => {
-    setTimeout(() => setRestoreOpen(true), 350);
-  };
-
-  const handleRestored = async () => {
-    setStatusMsg(null);
-    await reloadTheme();
-    await loadData({ reset: true });
-  };
-
   const handleFinish = async () => {
     if (saving || !activeRoutine) return;
 
@@ -765,23 +709,6 @@ export default function IndexScreen() {
     router.push('/history');
   };
 
-  const handleChangeWeeks = async (weeks) => {
-    try {
-      setSavingSetting(true);
-      setProgressionWeeks(weeks);
-      const db = await getDatabase();
-      await db.runAsync(
-        'UPDATE app_settings SET progression_weeks = ? WHERE id = 1;',
-        [weeks]
-      );
-      await loadData();
-    } catch (err) {
-      console.error('Error guardando semanas:', err);
-    } finally {
-      setSavingSetting(false);
-    }
-  };
-
   const exercises = workout.exercises;
   const completed = countCompleted(exercises, drafts);
   const allDone = isWorkoutComplete(exercises, drafts);
@@ -802,6 +729,21 @@ export default function IndexScreen() {
   }, [drafts, allDone]);
 
   useEffect(() => () => clearTimeout(confirmTimerRef.current), []);
+
+  // Cambios hechos desde la barra lateral: nueva ventana de progresión (se
+  // recalculan las sugerencias) o copia restaurada (se recarga todo).
+  const handledChangeRef = useRef(0);
+  useEffect(() => {
+    if (dataChange.id === handledChangeRef.current) return;
+    handledChangeRef.current = dataChange.id;
+    if (dataChange.id === 0) return;
+    if (dataChange.reset) {
+      chosenRoutineIdRef.current = null;
+      workoutDateRef.current = null;
+      setStatusMsg(null);
+    }
+    loadData({ reset: dataChange.reset });
+  }, [dataChange, loadData]);
 
   // Borrador automático: se guarda poco después de cada cambio...
   useEffect(() => {
@@ -866,7 +808,7 @@ export default function IndexScreen() {
 
       <TouchableOpacity
         style={styles.menuButton}
-        onPress={() => setDrawerOpen(true)}
+        onPress={openMenu}
         activeOpacity={0.8}
         accessibilityRole="button"
         accessibilityLabel="Abrir ajustes"
@@ -1188,32 +1130,11 @@ export default function IndexScreen() {
         ) : null}
       </KeyboardAvoidingView>
 
-      <SettingsDrawer
-        visible={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        progressionWeeks={progressionWeeks}
-        saving={savingSetting}
-        onChangeWeeks={handleChangeWeeks}
-        catalogCount={catalogCount}
-        routinesCount={routines.length}
-        onNavigate={(path) => router.push(path)}
-        restSettings={restSettings}
-        onChangeRestSettings={handleChangeRestSettings}
-        onExportBackup={handleExportBackup}
-        onRestoreBackup={handleOpenRestore}
-      />
-
       <PendingDraftModal
         draft={pendingDraft}
         busy={pendingBusy}
         onLoad={handleLoadPendingDraft}
         onDiscard={handleDiscardPendingDraft}
-      />
-
-      <RestoreBackupModal
-        visible={restoreOpen}
-        onClose={() => setRestoreOpen(false)}
-        onRestored={handleRestored}
       />
 
       <WorkoutSummaryModal

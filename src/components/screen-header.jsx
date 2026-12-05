@@ -1,11 +1,13 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { radius, spacing } from '../constants/app-theme';
+import { useAppShell } from './app-shell';
 import { useStyles } from './theme-provider';
 
 /**
- * Encabezado común de las pantallas internas: botón de volver, etiqueta
- * chica, título grande, subtítulo y un espacio para una acción a la derecha.
+ * Encabezado común de las pantallas internas: botón de volver, botón de
+ * menú (abre la barra lateral desde cualquier pantalla), etiqueta chica,
+ * título grande, subtítulo y un espacio para una acción a la derecha.
  */
 export default function ScreenHeader({
   eyebrow,
@@ -16,8 +18,10 @@ export default function ScreenHeader({
   right = null,
 }) {
   const { styles } = useStyles(createStyles);
+  const { openMenu } = useAppShell();
   return (
     <View style={styles.wrapper}>
+      <View style={styles.topRow}>
       {onBack ? (
         <TouchableOpacity
           style={styles.backButton}
@@ -29,7 +33,20 @@ export default function ScreenHeader({
           <Text style={styles.backArrow}>←</Text>
           <Text style={styles.backText}>{backLabel}</Text>
         </TouchableOpacity>
-      ) : null}
+      ) : (
+        <View />
+      )}
+
+      <TouchableOpacity
+        style={styles.menuButton}
+        onPress={openMenu}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="Abrir el menú y los ajustes"
+      >
+        <Text style={styles.menuGlyph}>☰</Text>
+      </TouchableOpacity>
+      </View>
 
       <View style={styles.row}>
         <View style={styles.textColumn}>
@@ -50,6 +67,26 @@ const createStyles = (colors) =>
   StyleSheet.create({
   wrapper: {
     gap: spacing.md,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  menuButton: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  menuGlyph: {
+    color: colors.textSecondary,
+    fontSize: 17,
+    fontWeight: '700',
   },
   backButton: {
     alignSelf: 'flex-start',
